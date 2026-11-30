@@ -1,5 +1,6 @@
 import assert from 'assert'
 import path from 'path'
+import { spawnSync } from 'child_process'
 import { resolveLayout, assertToolsOutside } from '../src/layout.mjs'
 
 
@@ -64,6 +65,115 @@ describe('assertToolsOutside', function() {
         ]) {
             assert.strict.doesNotThrow(() => assertToolsOutside([p], layout), p)
         }
+    })
+
+})
+
+
+//R-PATHIN-01: 工具「在輸出資料夾之某夾內」＝等於該夾(path.relative 為空字串)或嚴格位於其內(wsemi isPathInside)。
+//逐一對 test、pics、exsbom-work 三個基準夾驗同一張表; 本套件僅支援 Windows, 路徑語意以本機 path(win32)實跑
+describe('assertToolsOutside 之路徑內判定(逐基準夾表列)', function() {
+
+    let fdOut = './test/_tmp/resolveLayout/out'
+    let outAbs = path.resolve(fdOut)
+    let layout = resolveLayout(fdOut)
+    let s = path.sep
+    //與輸出資料夾不同之磁碟機代號
+    let otherDrive = outAbs[0].toUpperCase() === 'Q' ? 'R' : 'Q'
+    let toggleCase = (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())
+    let bases = [
+        ['test', layout.testDir],
+        ['pics', layout.picsDir],
+        ['exsbom-work', layout.exsbomDir],
+    ]
+
+    //須拒絕: 基準夾本身亦為內
+    let inside = (dir) => [
+        ['基準夾本身', dir],
+        ['基準夾本身(尾分隔符)', dir + s],
+        ['基準夾本身(尾「.」段)', dir + s + '.'],
+        ['基準夾本身(下一層再「..」回來)', dir + s + 'a' + s + '..'],
+        ['基準夾本身(全大寫)', dir.toUpperCase()],
+        ['子項', path.join(dir, 'syft.exe')],
+        ['深層子項', path.join(dir, 'a', 'b', 'syft.exe')],
+        ['名稱以 .. 起首之子項', path.join(dir, '..foo')],
+        ['名稱以 .. 起首之子夾內', path.join(dir, '..foo', 'syft.exe')],
+        ['名稱為 ... 之子夾內', path.join(dir, '...', 'syft.exe')],
+        ['大小寫不同之子項(全大寫)', path.join(dir, 'syft.exe').toUpperCase()],
+        ['大小寫不同之子項(磁碟機代號)', toggleCase(dir[0]) + dir.slice(1) + s + 'syft.exe'],
+        ['正斜線分隔之子項', dir.replace(/\\/g, '/') + '/syft.exe'],
+        ['相對路徑之子項(依工作目錄解析)', path.relative(process.cwd(), path.join(dir, 'syft.exe'))],
+    ]
+
+    //須允許
+    let outside = (dir) => [
+        ['上層(..)', dir + s + '..'],
+        ['上層之他處(../x)', dir + s + '..' + s + 'x' + s + 'syft.exe'],
+        ['名稱以基準夾名起首之兄弟夾', dir + '2' + s + 'syft.exe'],
+        ['名稱為基準夾名接 ..foo 之兄弟夾', dir + '..foo' + s + 'syft.exe'],
+        ['同層名稱以 .. 起首之夾', path.join(outAbs, '..foo', 'syft.exe')],
+        ['在外之絕對路徑', path.resolve(outAbs, '..', '..', 'elsewhere', 'syft.exe')],
+        ['另一磁碟機之同尾路徑', otherDrive + dir.slice(1) + s + 'syft.exe'],
+        ['另一磁碟機之基準夾同尾', otherDrive + dir.slice(1)],
+        ['UNC 之同尾路徑', '\\\\srv\\share' + dir.slice(2) + s + 'syft.exe'],
+    ]
+
+    for (let [name, dir] of bases) {
+
+        for (let [label, p] of inside(dir)) {
+            it(`${name}: 拒絕 ${label}`, function() {
+                assert.strict.throws(() => assertToolsOutside([p], layout), (err) => {
+                    assert.strict.ok(err.message.includes(`掃描工具不可位於輸出資料夾之 ${name} 內`), err.message)
+                    assert.strict.ok(err.message.includes(`:${p};`), err.message)
+                    assert.strict.ok(err.message.includes('W_BIN_CACHE'), err.message)
+                    return true
+                })
+            })
+        }
+
+        for (let [label, p] of outside(dir)) {
+            it(`${name}: 允許 ${label}`, function() {
+                assert.strict.doesNotThrow(() => assertToolsOutside([p], layout))
+            })
+        }
+
+    }
+
+})
+
+
+//接線: 「嚴格位於其內」之判定取自 wsemi isPathInside(基準夾在前), 本套件只另判同一路徑。
+//以子行程(test/tools/layoutWiringChild.mjs)把 wsemi/src/isPathInside.mjs 換成回固定答案之替身; 真實函數之行為見上一組表列案
+describe('assertToolsOutside 經 wsemi isPathInside 判定', function() {
+    this.timeout(60000)
+
+    let fdOut = path.resolve('./test/_tmp/resolveLayout/out')
+    let layout = resolveLayout(fdOut)
+    let child = path.resolve('./test/tools/layoutWiringChild.mjs')
+    let run = (answer, exe) => {
+        let r = spawnSync(process.execPath, [child, String(answer), fdOut, exe], { encoding: 'utf8', timeout: 30000, windowsHide: true })
+        assert.strict.equal(r.status, 0, r.stderr)
+        return JSON.parse(r.stdout)
+    }
+
+    it('替身回 true 時, 位於輸出資料夾之外者亦被拒絕; 引數為(基準夾, 工具路徑)', function() {
+        let exe = path.resolve(fdOut, '..', 'elsewhere', 'syft.exe')
+        let o = run(true, exe)
+        assert.strict.ok(String(o.thrown).includes('掃描工具不可位於輸出資料夾之 test 內'), String(o.thrown))
+        assert.strict.deepStrictEqual(o.calls, [[layout.testDir, exe]])
+    })
+
+    it('替身回 false 時, 子項(含名稱以 .. 起首者)不被拒絕: 本套件沒有另一套分段比對; 三個基準夾皆問過', function() {
+        for (let exe of [path.join(layout.testDir, 'syft.exe'), path.join(layout.picsDir, '..foo', 'syft.exe')]) {
+            let o = run(false, exe)
+            assert.strict.equal(o.thrown, null, exe)
+            assert.strict.deepStrictEqual(o.calls, [[layout.testDir, exe], [layout.picsDir, exe], [layout.exsbomDir, exe]])
+        }
+    })
+
+    it('替身回 false 時, 恰為基準夾本身者仍被拒絕(同一路徑不依 isPathInside)', function() {
+        let o = run(false, layout.exsbomDir)
+        assert.strict.ok(String(o.thrown).includes('掃描工具不可位於輸出資料夾之 exsbom-work 內'), String(o.thrown))
     })
 
 })

@@ -1,13 +1,13 @@
 {
   "name": "w-scan-dep",
-  "version": "1.0.58",
+  "version": "1.0.59",
   "main": "dist/w-scan-dep.umd.js",
   "dependencies": {
     "w-playwright": "^1.0.7",
-    "wsemi": "^1.9.87"
+    "wsemi": "^1.9.89"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.32"
+    "w-package-tools": "^1.1.33"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

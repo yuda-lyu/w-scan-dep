@@ -17,6 +17,7 @@
 | R-REPORT-TEXT-01 | 報告用語由呼叫端傳入:預設文字與預設套件說明中立(不含使用端之系統名、專案名、計畫名與其現況規劃);`opt.systemName`、`opt.packageNotes`(新增或覆寫套件說明)、`opt.debug`、`opt.funLog`;輸入檢測依 dspec〈輸入參數之檢測機制〉(排程第 330 項,使用者 2026-11-06 裁定) | 本檔 |
 | R-SCAN-SCOPE-01 | 掃描範圍只算 dependencies:隔離安裝 `npm install --omit=dev`、`result.json` 之 `scope`、`result.md`／`待更新套件.md` 之範圍說明、`updateList` 只剩正式相依樹、範圍不受呼叫端 npm 設定影響〔子行程環境移除抵消 `--omit=dev` 者＋安裝後驗證,有 dev 套件即拋錯〕(Gitea #27,使用者裁定,2026-10-30 run01、run02) | 本檔 |
 | R-PW-ONLY-01 | Chromium 系瀏覽器之啟動一律經自有套件 `w-playwright`(對應其帳本 R-PW-ONLY 與 R-PW-WIRING):`src`、`test`、`toolg` 無 `playwright`／`playwright-core` 之直接匯入,`package.json` 不宣告之;唯一啟動點 `src/exsbom.mjs` 有接線測試(排程第 442 項,2026-11-13 任務 20261113103344 pm-sd) | 本檔 |
+| R-PATHIN-01 | 「路徑是否位於某資料夾內」一律用 wsemi `isPathInside`,不自寫分段或字串前綴比對;基準夾本身亦算在內者另加同一路徑判定(排程第 737 項) | 本檔 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
 
@@ -31,7 +32,7 @@
 3. **不入 npm 包**:`.npmignore` 首段完整抄錄 `.gitignore`(含 `/bin-cache/`),其後只有 `/bin/*`、`!/bin/manifest.json`、`/test/_tmp/`(皆註明屬 `dspec/自有套件之npm發布範圍.md` 原則 2 第 1 條;S1、S5);`sgud/`、`docs/`、`test/`、`toolg/` 等 git 版控內容依原則 1 隨包,不得排除(原則 4).本套件 git 版控之 `test/` 僅約 280KB、無 ≥10MB 非程式碼資料,故無第 2 條之排除項.
 4. **所啟動之執行檔一律為 `ensureBins` 回傳之路徑**(`<快取>/<sha256>/<檔名>`);執行期之資料交換檔不寫執行檔所在夾(ex-sbom 之工作目錄為 `fdOut/exsbom-work/<pid>-<6 碼>`,`src/exsbom.mjs`;scan 產物在 `fdOut/scan`).
 5. **工具取得先於 `npm install`**:取不到(離線無快取、校驗不符)即中止,不待安裝數分鐘後才失敗(`src/WScanDep.mjs` 之 `await ensureBins(…)`;其前只有 `W_NPM_INSTALL_TIMEOUT` 與三個掃描工具時限環境變數之格式驗證,見 R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01).
-6. **快取位置不可在 `fdOut` 之 `test`/`pics`/`exsbom-work` 內**(`assertToolsOutside`,`src/layout.mjs:23`):`test` 為 syft 掃描目標,工具放其內會被編入 SBOM;`pics`、`exsbom-work` 每次清除.
+6. **快取位置不可在 `fdOut` 之 `test`/`pics`/`exsbom-work` 內**(`assertToolsOutside`,`src/layout.mjs:18`;位於其內之判定見 R-PATHIN-01):`test` 為 syft 掃描目標,工具放其內會被編入 SBOM;`pics`、`exsbom-work` 每次清除.
 7. **`opt.fdTools` 已移除**(原則 14 不留相容層):`WScanDep` 之第三參數 `opt` 給了 `fdTools`(非 `undefined`／`null`,取值拋錯亦同)即 reject,訊息 `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`,指向 `W_BIN_CACHE`.(2026-11-06 起第三參數改為接受報告用語之選項 `systemName`、`packageNotes`、`debug`、`funLog`,見 R-REPORT-TEXT-01;原「第三參數一律 reject」不再成立,`opt` 不是一般物件時亦 reject.)
 8. **`floatingManifestUrl` 不轉傳**(清單信任錨為 GitHub 主幹,M5).
 9. rollup UMD 之 external/globals 含 `url`、`crypto`、`stream`、`stream/promises`、`os`(及 wsemi 所用之 `fs`、`path`、`child_process`),`toolg/gDistRollup.mjs`.
@@ -86,7 +87,7 @@
 | 版本推得 | `test/unit-toolVersions.test.mjs` | 以 sha256 比對基準清單與主幹清單副本取得版本標籤;不符為 `unknown` |
 | E5/T9 使用端條(規則 10 ①) | `test/api-ensureBinsLock.test.mjs` | 4 個真行程(子行程 `test/tools/ensureBinsLockChild.mjs`)同時取同一空快取,經假套件根複本之 `src/ensureBins.mjs`(載入 node_modules 之 wsemi 原始碼)與本機 HTTP 伺服器:每個資產伺服器端只被請求 1 次、各工具 `download` 事件恰 1 次、至少 N-1 個行程回報 `lock-wait`(伺服器扣住資產回應直到收到事件才放行,不以延時同步)、他方等候後命中快取、無 `lock-skip`/逾時、不留 `.lock-*`/`.work-*`;再取一次不再下載;持有者鎖檔 `owner.json` 之 `limitMs` 逐值等於 `fsEnsureBinsBudget`(離線、單檔清單、`totalMs` 非預設值)之值(預算函式與鎖同一算式之參照).wsemi 1.9.74(無鎖)下此案紅(syft、grype 各 4 次) |
 | 規則 10 ②③⑤ | `test/unit-binsAcquire.test.mjs` | wsemi 宣告與安裝版本 ≥ 1.9.76 且 `src/ensureBins.mjs`、`binsAcquire.mjs`(`fsEnsureBinsBudget`)皆經原始碼匯入(非 dist)、載入之 `fsEnsureBinsCore` 帶鎖;時限取得法(③):`BIN_BUDGET_MS`＝`fsEnsureBinsBudget` 對本庫清單與 `totalMs` 600000 之值且 `BIN_HOOK_MS` 為其 2 倍、鏡像與離線由環境變數決定(同取得)、預算函式拋錯不被吞、`test/` 與 `test/tools/` 無自寫算式特徵且預算與取得用同一份清單;`ensureTestBins` 之參數與時限(替身 `ensure`、替身 `budget` 回固定值 → hook 時限＝2×該值,並斷言傳給預算函式之清單、套件根、`totalMs` 與取得者一致;無 mocha context 亦求預算)、事件記錄與 `binsTrace` 判讀(含命令列離開碼 0/1/2)、各測試檔之接線(逐 describe 於首案前取得;無他檔靜態匯入 `src/ensureBins.mjs`) |
-| 工具位置防呆 | `test/unit-layout.test.mjs` | `assertToolsOutside` |
+| 工具位置防呆 | `test/unit-layout.test.mjs` | `assertToolsOutside`(表列案與接線見 R-PATHIN-01) |
 | 更新工具 | `test/unit-genBinManifest.test.mjs` | 本機假 GitHub API:標籤網址、checksums 與 API digest 雙重核對、`--only`/`--tag`、拒絕 draft/prerelease/無可核對來源 |
 
 執行方式:`npm test`(全套,含需連網之 `test/WScanDep.test.mjs`「test」案——完整掃描,首次會下載 162MB 並以新快取路徑啟動 ex-sbom,Windows 防火牆會詢問一次;另 `api-scanScope.test.mjs` 連真 registry 做 `npm install`,網路不穩時會紅,規則 10 ④);離線受影響測試:`npx mocha --no-parallel "test/unit-*.test.mjs" "test/api-*.test.mjs" --timeout 180000`.
@@ -468,3 +469,44 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 - 本套件之測試中,`WScanDep.test.mjs` 之 `captureExSbom` 組走到瀏覽器步驟之案(約 8 案,其中兩個同時執行案各啟動一次)每次 `captureExSbom` 即啟動一次 headless shell;`captureExSbom` 內部自行啟動、無注入瀏覽器之接縫,同檔共用瀏覽器須改 API(屬 headless shell,不觸發錯誤密碼計數,設計 §5.2 列為效能選做),本輪未改.
 - 守門對 headless shell 無可驗證之 `chrome://version`(headless shell 無此頁);生效以 `w-playwright` 之 `api-pwDrift`(命令列)與接線測試(選項)為證,錯誤密碼次數增量 0 為旁證.
+
+## R-PATHIN-01 路徑是否位於某資料夾內:用 wsemi,不自寫
+
+排程第 737 項.
+
+### 規則(程式碼須長成什麼樣)
+
+1. 「某路徑是否嚴格位於某資料夾內」一律用 wsemi `isPathInside(基準夾, 路徑)`(自原始碼 `wsemi/src/isPathInside.mjs` 匯入;須 `wsemi` ≥ 1.9.86);`src/`、`test/`、`toolg/` 不另寫分段比對(`relative` 之 `..`／`sep`／`isAbsolute` 判斷)或字串前綴比對(`p.startsWith(dir)`).
+2. 「基準夾本身亦算在內」寫為 `isPathInside(b, p) || relative(b, p) === ''`.名稱以 `..` 起首之子項(如 `..foo`)在內.
+
+### 盤點指令與站點全集
+
+| 盤點指令(可重跑) | 預期 |
+| --- | --- |
+| Grep `isAbsolute\(\|\.sep\b` 於 `src/`、`toolg/` | 無 |
+| Grep `isPathInside\(` 於 `src/`、`test/`、`toolg/` | 下表「已套」各站點 |
+| Grep `startsWith\(\|relative\(` 於 `src/`、`test/`、`toolg/` | 命中者除下表之 `relative` 站點外,只有下表「刻意不套」類 |
+
+| 站點 | 判準 |
+| --- | --- |
+| `src/layout.mjs` `assertToolsOutside`(工具不可等於或位於 `fdOut` 之 `test`、`pics`、`exsbom-work`) | 已套(規則 2) |
+| `test/api-wsdEntry.test.mjs`(工具快取路徑不在套件 `src/` 與 `fdOut` 內;ex-sbom 工作目錄嚴格位於 `exsbom-work` 內) | 已套(規則 1) |
+| `test/unit-pwOnly.test.mjs`(`src/` 之檔案篩選) | 已套(規則 1) |
+| `test/WScanDep.test.mjs`(ex-sbom 讀取之副本位於本次工作目錄內) | 已套(規則 1) |
+| `test/unit-binManifest.test.mjs` 對 `npm pack` 清單之 `startsWith('bin/')` 等 | 刻意不套(包內以 `/` 分隔之相對名稱分類,非檔案系統路徑) |
+| 網址、SBOM 識別碼、套件與標籤名稱、訊息字串、命令列參數、環境變數名、點檔名(`startsWith('.')`)之前綴判斷 | 刻意不套(非路徑內判定) |
+| `relative(` 之 `src/layout.mjs`(同一路徑)、`test/unit-pwOnly.test.mjs`(顯示用相對路徑)、`test/unit-layout.test.mjs`(組相對路徑案) | 刻意不套(非分段比對) |
+
+### 對應測試
+
+| 項目 | 測試檔 | 說明 |
+| --- | --- | --- |
+| 規則 1、2 之行為 | `test/unit-layout.test.mjs`「assertToolsOutside 之路徑內判定」 | 三個基準夾逐一:基準夾本身(含尾分隔符、`.`、`..` 往返、大小寫不同)、子項、`..foo`／`...` 子項、磁碟機代號大小寫、正斜線、相對路徑皆拒絕;`..`、`../x`、同前綴兄弟夾、`<基準夾名>..foo` 兄弟夾、在外之絕對路徑、另一磁碟機、UNC 皆允許(本套件僅支援 Windows,以本機 `path` 實跑) |
+| 接線(經 wsemi) | `test/unit-layout.test.mjs`「assertToolsOutside 經 wsemi isPathInside 判定」＋子行程 `test/tools/layoutWiringChild.mjs` | 以 `module.registerHooks` 換掉 `wsemi/src/isPathInside.mjs`:替身回 true 則在外者亦拒、引數為(基準夾, 路徑);回 false 則子項不拒而基準夾本身仍拒 |
+| 公開入口 | `test/api-wsdEntry.test.mjs`「reject a tool cache placed inside fdOut/test」 | `WScanDep` 於 `npm install` 前拒絕 |
+
+執行:`npx mocha --no-parallel "test/unit-layout.test.mjs" --timeout 60000`.
+
+### 已知限制
+
+- 只比對路徑字串(同 wsemi `isPathInside`):不解析符號連結、junction、8.3 短名與 UNC 回送別名;工具快取經此類別名指向上列資料夾內者不被拒.

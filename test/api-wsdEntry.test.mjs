@@ -7,6 +7,7 @@ import cp from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { pathToFileURL } from 'url'
 import wpw from 'w-playwright'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
 import { makeRelease, putMirror, makeFakePkg, withEnv } from './tools/fakeBins.mjs'
 import { hangRegistry } from './tools/hangRegistry.mjs'
 import { fakeNpmRegistry } from './tools/fakeNpmRegistry.mjs'
@@ -210,8 +211,8 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         assert.strict.deepStrictEqual(calls.slice(1).map((v) => v.cmd), [want[0], want[1], want[2], want[2], want[3]]) //所啟動者即ensureBins回傳之快取路徑
         for (let p of want) {
             assert.strict.equal(fs.existsSync(p), true, p)
-            assert.strict.equal(p.startsWith(path.join(fdPkg, 'src')), false, p) //不在套件原始碼夾
-            assert.strict.equal(p.startsWith(out), false, p) //不在輸出資料夾(不再有fdOut/tools)
+            assert.strict.equal(isPathInside(path.join(fdPkg, 'src'), p), false, p) //不在套件原始碼夾
+            assert.strict.equal(isPathInside(out, p), false, p) //不在輸出資料夾(不再有fdOut/tools)
         }
         assert.strict.equal(fs.existsSync(path.join(out, 'tools')), false)
         //ensureBins與WScanDep取得同一批路徑
@@ -219,7 +220,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         assert.strict.deepStrictEqual(want, ['syft.exe', 'grype.exe', 'osv-scanner.exe', 'ex-sbom.exe'].map((n) => got[n]))
         //ex-sbom之工作目錄為fdOut/exsbom-work之專用子夾, 非執行檔所在夾(執行期資料不寫入快取夾)
         let ex = calls[5]
-        assert.strict.equal(ex.cwd.startsWith(path.join(out, 'exsbom-work')), true, ex.cwd)
+        assert.strict.equal(isPathInside(path.join(out, 'exsbom-work'), ex.cwd), true, ex.cwd)
         assert.strict.notEqual(path.dirname(ex.cmd), ex.cwd)
     })
 

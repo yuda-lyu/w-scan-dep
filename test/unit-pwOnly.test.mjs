@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
 
 
 //R-PW-ONLY(w-playwright 設計 §8.4、F9): Chromium 系瀏覽器之啟動一律經 w-playwright, 本套件不直接匯入 playwright / playwright-core, 且不宣告其相依。
@@ -90,7 +91,7 @@ describe('unit-pwOnly (R-PW-ONLY)', function() {
     it(`should have exactly one launch site in src (src/exsbom.mjs), which the wiring test in api-wsdEntry.test.mjs covers`, function() {
         //站點全集: 新增第二個啟動點時須同時補其接線測試(R-PW-WIRING), 故此處釘住數量與位置
         let sites = []
-        for (let p of files.filter((f) => f.startsWith(path.resolve('src') + path.sep))) {
+        for (let p of files.filter((f) => isPathInside(path.resolve('src'), f))) {
             let lines = read(p).split(/\r?\n/)
             lines.forEach((l, i) => {
                 if (/^\s*\/\//.test(l)) return //註解行不算

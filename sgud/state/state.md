@@ -14,7 +14,7 @@
 | 清單 `bin/manifest.json`(floating,4 項) | 完成:syft v1.55.0、grype v0.121.0、osv-scanner v2.7.0、ex-sbom v0.2.0(2026-10-29 由 `toolg/genBinManifest.mjs` 產生,廠商 checksums 與 GitHub API digest 核對) | R-BIN-ENSURE-01 規則 2 | `test/unit-binManifest.test.mjs`(T1、T2、schema) |
 | 更新工具 `toolg/genBinManifest.mjs` | 完成:查最新版、下載資產與 checksums、核對、寫清單;`--dry-run`、`--only`、`--tag` | R-BIN-ENSURE-01 | `test/unit-genBinManifest.test.mjs` |
 | 工具版本標籤推得 `src/toolVersions.mjs` | 完成:由快取路徑 sha256 反查清單 | R-BIN-ENSURE-01 | `test/unit-toolVersions.test.mjs` |
-| 工具位置防呆 `assertToolsOutside`(`src/layout.mjs`) | 完成 | R-BIN-ENSURE-01 規則 6 | `test/unit-layout.test.mjs`、`test/api-wsdEntry.test.mjs` |
+| 工具位置防呆 `assertToolsOutside`(`src/layout.mjs`;位於其內之判定經 wsemi `isPathInside`) | 完成 | R-BIN-ENSURE-01 規則 6、R-PATHIN-01 | `test/unit-layout.test.mjs`(替身子行程 `test/tools/layoutWiringChild.mjs`)、`test/api-wsdEntry.test.mjs` |
 | ex-sbom 驅動(服務埠、身分確認、工作目錄、log 判定) | 完成 | §2 | `test/WScanDep.test.mjs` 之 `captureExSbom`、`test/unit-exsbom.test.mjs` |
 | 埠之監聽者之身分確認(wsemi `execProcessPortPidsSync`,useBoth;失敗即拋錯)與選埠快照不看狀態欄 | 完成(2026-10-30 run03;`src/exsbom.mjs` 之 `portListeners`/`ownsPort`,相依 `wsemi` ^1.9.32) | R-EXSBOM-PORT-01 | `test/unit-exsbom.test.mjs`〈exsbom portListeners 與 ownsPort〉與 `parseNetstat` 兩案、`test/api-exsbomPort.test.mjs`(真實環境)、替身 `test/tools/portExecKit.mjs`、`test/tools/holdPort.mjs` |
 | ex-sbom 失敗只作廢截圖(`result.json` 之 `exsbom.ok/error`,刪 pics,報告與待更新清單註明);意外結束之訊息附 log 摘錄 | 完成(2026-10-29 run01,Gitea #24) | R-EXSBOM-FAIL-01 | `test/api-wsdEntry.test.mjs`(fakeExSbom 崩潰、攔截拋錯)、`test/WScanDep.test.mjs`(真 ex-sbom 之 stack overflow、被結束)、`test/unit-exsbom.test.mjs`〈exitReasonFromLog〉 |
@@ -41,6 +41,7 @@
 - 完整掃描(`test/WScanDep.test.mjs`「test」案)與 `api-scanScope.test.mjs` 需連網(真 GitHub 下載、真 npm registry、漏洞資料庫),**網路不穩時會紅**(README〈測試之網路需求〉);首次以快取新路徑啟動 ex-sbom 會觸發 Windows 防火牆詢問.
 - 已知缺口(規則 10):接線守門只硬編 `WScanDep.test.mjs`、`api-scanScope.test.mjs`、`unit-runOsv.test.mjs` 三檔;新增需真執行檔之測試檔須自行於 `before` 呼叫 `ensureTestBins(this)`(細節見規則帳本);發布包解開之目錄(無 `.gitignore`／`.npmignore`)全套時 `unit-binManifest` 二案必敗(依賴二檔),屬配置限制,與取得方式無關.
 - 離線部署之版本一致性:離線(`W_BIN_OFFLINE=1`)用基準清單,其版本為該 npm 包發布時之版本;連網機器若取到較新之主幹清單,兩邊版本不同(README〈外部執行檔〉已說明作法).
+- 已知缺口(R-PATHIN-01):工具位置檢查只比對路徑字串,快取經 junction、符號連結、8.3 短名或 UNC 回送別名指向 `fdOut` 之 `test`／`pics`／`exsbom-work` 內者不被拒.
 - 舊版遺留之 `test/output/tools/` 已不再被任何測試使用(2026-11-25 起 `captureExSbom` 與 `unit-runOsv` 一律經 `ensureTestBins` 取得快取路徑之執行檔,`unit-binsAcquire` 掃描禁止測試自該路徑找工具與因缺工具而略過).快取路徑 `bin-cache/<sha256>/ex-sbom.exe` 之防火牆規則本機已有;**於新路徑(如發布包解開之目錄)首次啟動 ex-sbom 會觸發 Windows 防火牆詢問並留下規則**(2026-11-25 發布包配置驗證即留下兩條 Block 規則於 `tmp/tsd632/packrun/bin-cache/…/ex-sbom.exe`,路徑已清除,規則殘留無害,見回報).
 - 掃描工具時限之預設值依一個真實專案(1364 個元件)之冷啟動實測訂定(syft 81 秒、grype 冷資料庫 86 秒、osv-scanner 3.5 秒內);更大專案或更慢網路請以環境變數調高(README〈掃描工具時限〉).osv.dev 之卡住情形無法量測,以替身模擬.`updatelist.mjs` 之 `npm ls`(`spawnSync`,本機唯讀)刻意無時限.
 - `captureExSbom` 中「頁面操作先失敗、ex-sbom 結束事件稍後」之競態以等 exit 至多 2 秒緩解,無確定性測試(未證實根除).

@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import http from 'http'
 import { spawnSync } from 'child_process'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
 import wsd from '../src/WScanDep.mjs'
 import { ensureTestBins } from './tools/binsAcquire.mjs'
 import { captureExSbom, listeningPorts, excludedPorts, pickPort } from '../src/exsbom.mjs'
@@ -133,7 +134,7 @@ describe('captureExSbom', function() {
         assert.strict.strictEqual(fs.statSync(sentinel).mtimeMs, mtime0)
         assert.strict.deepEqual(fs.readdirSync(caller), ['vuln.spdx.json'])
         //ex-sbom 實際讀取之副本位於本次專用子夾內;結束後子夾與空的根皆已刪
-        assert.strict.ok(r.scannedPath.toLowerCase().startsWith(work.toLowerCase() + path.sep), r.scannedPath)
+        assert.strict.ok(isPathInside(work, r.scannedPath), r.scannedPath)
         assert.strict.ok(!fs.existsSync(work))
         //呼叫端 PORT=9 不影響:改用自動選定之埠
         assert.strict.ok(r.port >= 18080 && r.port <= 18180, String(r.port))
