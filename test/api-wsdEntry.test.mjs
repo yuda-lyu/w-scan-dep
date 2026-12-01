@@ -248,15 +248,44 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         assert.strict.deepStrictEqual(calls, [])
     })
 
-    //2026-11-06 sd330: 第三參數 opt 改為接受 { systemName, packageNotes, debug, funLog }(報告用語由呼叫端傳入); 原 opt.fdTools 仍為已移除之鍵, 傳入即 reject
-    it(`should reject opt.fdTools (removed) and an opt that is not a plain object before doing anything`, async function() {
+    //2026-11-06 sd330: 第三參數 opt 改為接受 { systemName, packageNotes, debug, funLog }(報告用語由呼叫端傳入)
+    //2026-12-02 sd795(第 795 項): opt 經 wsemi getOptReader 讀取, 其鍵皆為一般之鍵(無嚴格鍵), 故非一般物件之 opt 視為未給(dspec V4 丙), 不再 reject
+    //(其上之鍵一概不讀, 含 fdTools: V6 之 reject 只對一般物件之 opt 之自有屬性)
+    it(`should treat an opt that is not a plain object as not given, reading none of its keys (V4)`, async function() {
+        let cacheRoot = path.join(fdt, 'cache-opt')
+        let env = { W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1' }
+        let run = async (name, opt) => {
+            let out = path.join(fdt, name)
+            let r = await withEnv(env, () => (opt === undefined ? WScanDep(fpIn, out) : WScanDep(fpIn, out, opt)))
+            assert.strict.equal(r, 'ok', name)
+            return fs.readFileSync(path.join(out, 'result.md'), 'utf8')
+        }
+        let base = await run('out-v4-base')
+        //非一般物件(帶有效之 systemName 時, 若仍讀其鍵則報告會代入範例系統; 帶 fdTools 時若讀其鍵則會被拒): 皆與未給逐字相同
+        for (let [name, opt] of [['out-v4-str', 'x'], ['out-v4-arr', Object.assign([], { systemName: '範例系統', fdTools: 'x' })], ['out-v4-bool', true]]) {
+            assert.strict.equal(await run(name, opt), base, name)
+        }
+        assert.strict.deepStrictEqual(netCalls, [])
+    })
+
+    //dspec V6(2026-12-02 sd795b 恢復): 已移除之 opt.fdTools 給了(非 undefined、null)或讀取拋錯即 reject, 先於任何下載與寫入(經 getOptReader 讀: 只讀自有屬性、一次)
+    it(`should reject the removed opt.fdTools before doing anything, reading it once (V6)`, async function() {
         let out = path.join(fdt, 'out-d')
         let removed = 'invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)'
-        for (let [opt, msg] of [[{ fdTools: path.join(fdt, 'tools') }, removed], [{ systemName: '範例系統', fdTools: 'x' }, removed], ['x', 'invalid opt: must be a plain object'], [1, 'invalid opt: must be a plain object'], [[], 'invalid opt: must be a plain object'], [true, 'invalid opt: must be a plain object']]) {
+        let reads = 0
+        let getter = Object.defineProperty({ systemName: '範例系統' }, 'fdTools', {
+            enumerable: true,
+            get: () => {
+                reads++
+                return path.join(fdt, 'tools')
+            },
+        })
+        for (let opt of [{ fdTools: path.join(fdt, 'tools') }, { systemName: '範例系統', fdTools: 'x' }, { debug: true, systemName: 5, fdTools: 0 }, getter]) {
             let err = await WScanDep(fpIn, out, opt).then(() => null, (e) => e)
-            assert.strict.equal(err instanceof Error, true, JSON.stringify(opt))
-            assert.strict.equal(err.message, msg)
+            assert.strict.equal(err instanceof Error, true)
+            assert.strict.equal(err.message, removed)
         }
+        assert.strict.equal(reads, 1)
         assert.strict.deepStrictEqual(calls, [])
         assert.strict.deepStrictEqual(cfgCalls, [])
         assert.strict.deepStrictEqual(netCalls, [])

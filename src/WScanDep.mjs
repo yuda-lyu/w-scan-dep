@@ -23,6 +23,8 @@
 //  取得失敗即拋錯,見 npmRegistry.mjs)
 // (2026-11-06 修正,使用者裁定: 公開 repo 不得含使用端之專案名、計畫名與業主字樣——報告預設文字改為中立,系統名與套件說明由呼叫端經
 //  第三參數 opt.systemName、opt.packageNotes 傳入;第三參數由「一律拒收」改為接受 opt,僅已移除之 opt.fdTools 與非一般物件之 opt 仍 reject,見 scanOpt.mjs 與 README〈報告用語〉)
+// (2026-12-02 第 795 項: opt 改經 wsemi getOptReader 讀取(只讀自有屬性、每鍵只取一次);opt 之鍵皆非嚴格鍵,故非一般物件之 opt 視為未給、不再 reject;
+//  已移除之 opt.fdTools 給了(非 undefined、null)仍 reject(dspec V6),經 getOptReader 讀;WScanDep.ensureBins(opt) 為有嚴格鍵之轉傳入口,opt 非一般物件即拒收,見 scanOpt.mjs、ensureBins.mjs 與 README〈Breaking changes〉)
 // 流程:
 //   0) 經 ensureBins 取得 syft/grype/osv-scanner/ex-sbom(清單為 bin/manifest.json,校驗 SHA-256 與大小;取不到時即中止,不待 npm install 後才發現)
 //   1) 清除 fdOut/test 上次安裝殘留,複製 package.json,寫入沿用呼叫端專案倉庫位址之 .npmrc,並 npm install --omit=dev(只裝正式相依樹;產出 package-lock.json 與 node_modules;逾時即中止;裝後驗證無 dev 套件,有即中止)
@@ -103,12 +105,12 @@ function serializeUpdateList(ul) {
  * ex-sbom之任何失敗(啟動失敗、截圖期間意外結束、分析SBOM失敗等)只作廢截圖：仍resolve 'ok'並寫出syft、grype、osv-scanner之結果，result.json之exsbom.ok為false、exsbom.error為原因(截圖期間意外結束時附ex-sbom.log之fatal error/panic及其後數行)，並刪除fdOut/pics；呼叫端以exsbom.ok判斷是否採用截圖。
  * ex-sbom v0.2.0對相依關係含循環之SBOM會無限遞迴而結束(npm常見，如es-abstract與string.prototype.trim互相依賴)：本套件上傳前於副本剔除構成循環之關係(syft原檔不動，grype與osv-scanner不受影響)，剔除者列於result.json之exsbom.removedRelationships([{ from, to, relationshipType, spdxElementId, relatedSpdxElement }]，無循環為[]，截圖失敗且尚未算出時為null)。
  *
- * 報告用語由呼叫端傳入(第三參數opt)：公開套件之預設文字不提任何特定系統之名稱與現況，專案自己的用語由呼叫端提供。opt.systemName為報告內文中的系統名，代入result.md〈一、依賴套件掃描技術〉之「進行…之依賴套件掃描」與「使用syft掃描…安裝依賴」兩處，未給或非預期時用中立說法(「進行依賴套件掃描」「使用syft掃描已安裝之依賴」)；opt.packageNotes為套件說明(套件名→{ heading, body })，被工具標注之套件有對應說明時附於result.md結尾，與預設說明(xlsx、vue)合併：套件名相同者覆寫該套件之預設說明，不同者新增於預設說明之後(依物件鍵序)；systemName、heading、body原樣輸出不跳脫(視為呼叫端自己撰寫之報告文字)；預設說明只含通用事實，不含特定系統之現況與規劃。給了而非預期之值(opt.systemName非單行非空白字串、opt.packageNotes非一般物件、說明項缺body等)視為未給、改用預設而不報錯，opt.debug為true時另以opt.funLog(未給用console.warn)輸出固定詞彙之警告(不含傳入之值，同一原因每行程一次)；opt不為一般物件、或給了已移除之opt.fdTools時於任何下載與寫入前reject。result.json、待更新套件.md與輸出檔名、報告章節結構皆不受影響。
+ * 報告用語由呼叫端傳入(第三參數opt)：公開套件之預設文字不提任何特定系統之名稱與現況，專案自己的用語由呼叫端提供。opt.systemName為報告內文中的系統名，代入result.md〈一、依賴套件掃描技術〉之「進行…之依賴套件掃描」與「使用syft掃描…安裝依賴」兩處，未給或非預期時用中立說法(「進行依賴套件掃描」「使用syft掃描已安裝之依賴」)；opt.packageNotes為套件說明(套件名→{ heading, body })，被工具標注之套件有對應說明時附於result.md結尾，與預設說明(xlsx、vue)合併：套件名相同者覆寫該套件之預設說明，不同者新增於預設說明之後(依物件鍵序)；systemName、heading、body原樣輸出不跳脫(視為呼叫端自己撰寫之報告文字)；預設說明只含通用事實，不含特定系統之現況與規劃。給了而非預期之值(opt.systemName非單行非空白字串、opt.packageNotes非一般物件、說明項缺body、讀取拋錯等)視為未給、改用預設而不報錯，opt.debug為true時另以opt.funLog(未給用console.warn)輸出固定詞彙之警告(不含傳入之值，同一鍵或同一原因每行程一次)；opt經wsemi getOptReader讀取，只讀其自有屬性、每鍵只取一次，opt不為一般物件(字串、陣列、class實例等)或不可讀(已撤銷之Proxy)時視為未給、全取預設；未列於下列之鍵不讀其值、忽略；已移除之opt.fdTools(非undefined、null)給了即於任何下載與寫入前reject(掃描工具位置改以環境變數W_BIN_CACHE指定)。result.json、待更新套件.md與輸出檔名、報告章節結構皆不受影響。
  *
  * @class
  * @param {String} fpIn 輸入待掃描之package.json檔案路徑字串，亦可傳入含package.json之資料夾路徑字串
  * @param {String} fdOut 輸入輸出資料夾路徑字串，將產出test/(複製package.json全新安裝正式相依樹〔不含devDependencies〕之掃描目標)、result.json(含範圍欄位scope)、result.md、待更新套件.md與pics/*.png；掃描工具存於快取，不產出於此
- * @param {Object} [opt={}] 輸入選項物件，預設{}；undefined或null視為未給，其他非一般物件(陣列、字串等)reject；已移除之opt.fdTools給了即reject(掃描工具位置改以環境變數W_BIN_CACHE指定)
+ * @param {Object} [opt={}] 輸入選項物件，預設{}；只讀其自有屬性，undefined、null與非一般物件(陣列、字串、class實例、已撤銷之Proxy等)皆視為未給；未列於下列之鍵忽略；已移除之opt.fdTools給了(非undefined、null)即reject(掃描工具位置改以環境變數W_BIN_CACHE指定)
  * @param {String} [opt.systemName=''] 輸入報告內文中的系統名字串(單行非空白字串，去前後空白後代入)，預設''(用中立說法，不提任何系統名)
  * @param {Object} [opt.packageNotes={}] 輸入套件說明物件，鍵為套件名、值為{ heading, body }，預設{}。body為說明內文(markdown，非空白字串，必給，缺或非預期則該筆忽略)；heading為標題行(單行非空白字串，選給，未給或非預期時覆寫沿用該套件預設標題、新增則為「【套件名 套件說明】」)
  * @param {Boolean} [opt.debug=false] 輸入是否輸出非預期選項之警告布林值，預設false
@@ -154,8 +156,8 @@ function serializeUpdateList(ul) {
  *
  */
 async function WScanDep(fpIn, fdOut, opt) {
-    // 第三參數 opt(2026-11-06 起接受 systemName、packageNotes、debug、funLog;見 scanOpt.mjs):檢測先於任何下載與寫入。
-    // 原 opt.fdTools 已移除,給了即拋錯並指向 W_BIN_CACHE,避免舊呼叫端以為工具仍放在其指定之資料夾
+    // 第三參數 opt(2026-11-06 起接受 systemName、packageNotes、debug、funLog;見 scanOpt.mjs):經 wsemi getOptReader 讀取,先於任何下載與寫入。
+    // 各鍵皆為一般之鍵,非預期即改用預設、不拋錯;唯已移除之 opt.fdTools 給了即 reject(dspec V6,指向 W_BIN_CACHE)
     const { systemName, packageNotes } = parseWsdOpt(opt)
 
     // npm install 與 syft/grype/osv-scanner 之時限先行驗證:格式錯誤於任何下載與寫入前即拋錯

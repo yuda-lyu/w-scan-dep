@@ -403,4 +403,158 @@ describe(`ensureBins`, function() {
         assert.strict.equal(urls.some((u) => u.includes('/evil/')), false)
     })
 
+    //2026-12-02 sd795b: opt 之檢測(dspec §4 V4 丙、V8)。本入口轉傳之鍵含下游 fsEnsureBins 之嚴格鍵(cacheDir、mirror、offline、fetch、names 給了而無效即 E_ARG), 屬「有嚴格鍵」之入口:
+    //opt 給了而非一般物件或不可讀者拒收(invalid opt: must be a readable object, code E_ARG), 先於任何下載與建立資料夾; 修前以解構展開轉傳(類別實例之自有可列舉鍵被採用)。
+    //守門: 以下各案於離線、空鏡像、專屬快取根、全域 fetch 禁用下執行, 使修前版本亦不會連外(只會以他種錯誤失敗或成功取自本機假伺服器)
+    describe('opt of ensureBins (V4)', function() {
+
+        let guarded = async (fun) => {
+            let cacheRoot = newDir('guard-cache')
+            let bak = globalThis.fetch
+            globalThis.fetch = fetchBan
+            try {
+                let r = await withEnv({ W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: '', W_BIN_OFFLINE: '1' }, () => fun(cacheRoot))
+                return { r, cacheRoot }
+            }
+            finally {
+                globalThis.fetch = bak
+            }
+        }
+
+        //以同步呼叫判定拋出方式: 回傳 Promise 之函數須以 reject 回報(V16), 不同步拋出
+        let call = (opt) => {
+            let p = null
+            try {
+                p = ensureBins(opt)
+            }
+            catch (e) {
+                return Promise.resolve(Object.assign(new Error('threw synchronously'), { sync: true, cause: e }))
+            }
+            return catchErr(() => p)
+        }
+
+        let revoked = (() => {
+            let p = Proxy.revocable({}, {})
+            p.revoke()
+            return p.proxy
+        })()
+        let boom = () => {
+            throw new Error('SECRET-VALUE-0xBEEF')
+        }
+
+        it(`should reject an opt that is not a plain object or not readable with E_ARG, before any download or folder creation (V4, E3)`, async function() {
+            let cacheDir = newDir('cache')
+            //帶有效之下載選項(指向本機假伺服器之 fetch 與資料夾): 若仍被採用, 修前會真的下載並寫入 cacheDir
+            let carry = (o) => Object.assign(o, { cacheDir, fetch, mirror: '', offline: false })
+            class Opt {
+                constructor() {
+                    carry(this)
+                }
+            }
+            let cases = [
+                ['string', 'x'], ['number', 1], ['true', true], ['false', false], ['symbol', Symbol('s')], ['bigint', 1n],
+                ['array', carry([])], ['Date', carry(new Date())], ['Map', carry(new Map())], ['function', carry(() => 1)],
+                ['class instance', new Opt()], ['wrapper object', carry(Object('x'))],
+                ['object whose prototype has no prototype', carry(Object.create(Object.create(null)))],
+                ['revoked Proxy', revoked],
+                ['Proxy whose getPrototypeOf trap throws', new Proxy(carry({}), { getPrototypeOf: boom })],
+                ['Proxy whose ownKeys trap throws', new Proxy(carry({}), { ownKeys: boom })],
+                ['Proxy whose getOwnPropertyDescriptor trap throws', new Proxy(carry({}), { getOwnPropertyDescriptor: boom })],
+            ]
+            for (let [label, opt] of cases) {
+                urls.length = 0
+                let { r: err, cacheRoot } = await guarded(() => call(opt))
+                assert.strict.ok(err instanceof Error, `${label}: must reject`)
+                assert.strict.ok(!err.sync, `${label}: must reject, not throw synchronously`)
+                assert.strict.equal(err.message, 'invalid opt: must be a readable object', label)
+                assert.strict.equal(err.code, 'E_ARG', label)
+                assert.strict.equal(err.step, 'argument', label)
+                assert.strict.ok(!err.message.includes('SECRET'), label)
+                assert.strict.deepStrictEqual(urls, [], `${label}: no request`)
+                assert.strict.equal(srv.hits.length, 0, `${label}: the fake server is not reached`)
+                assert.strict.equal(fs.existsSync(cacheDir), false, `${label}: the cache folder of opt is not created`)
+                assert.strict.equal(fs.existsSync(cacheRoot), false, `${label}: no folder is created before the check`)
+            }
+        })
+
+        it(`should pass undefined, null, {} and an object without prototype on to fsEnsureBins, with their own properties`, async function() {
+            for (let opt of [undefined, null, {}]) {
+                let { r: err } = await guarded(() => call(opt))
+                assert.strict.equal(err && err.code, 'E_OFFLINE_MISSING', err && err.message) //離線且空快取: 通過本入口之檢查而止於下游
+            }
+            let o = Object.assign(Object.create(null), { names: 'ex-sbom.exe' })
+            let { r: err } = await guarded(() => call(o))
+            assert.strict.equal(err && err.code, 'E_OFFLINE_MISSING', err && err.message)
+            assert.strict.deepStrictEqual(err.missing.map((v) => v.name), ['ex-sbom.exe']) //原型為 null 之 opt 之自有鍵 names 有轉傳
+        })
+
+        it(`should forward the own properties of a plain opt without reading them (accessors are read once, by fsEnsureBins), never read floatingManifestUrl and keep pkgRoot of the package`, async function() {
+            let cacheDir = newDir('cache')
+            let reads = { names: 0, floatingManifestUrl: 0, pkgRoot: 0 }
+            let opt = { cacheDir, fetch, mirror: '', offline: false }
+            Object.defineProperty(opt, 'pkgRoot', {
+                enumerable: true,
+                get: () => {
+                    reads.pkgRoot++
+                    return path.join(fdt, 'no-such-root')
+                },
+            })
+            Object.defineProperty(opt, 'names', {
+                enumerable: true,
+                get: () => {
+                    reads.names++
+                    return 'ex-sbom.exe'
+                },
+            })
+            Object.defineProperty(opt, 'floatingManifestUrl', {
+                enumerable: true,
+                get: () => {
+                    reads.floatingManifestUrl++
+                    return `${RAW}/evil/other/master/x.json`
+                },
+            })
+            let r = await ensureBins(opt)
+            assert.strict.deepStrictEqual(Object.keys(r), ['ex-sbom.exe'])
+            assert.strict.equal(reads.names, 1)
+            assert.strict.equal(reads.floatingManifestUrl, 0) //信任錨之鍵: 不轉傳亦不讀其值
+            assert.strict.equal(reads.pkgRoot, 0) //固定為本套件根: 呼叫端之值不轉傳亦不讀
+            assert.strict.equal(urls[0], `${RAW}${TRUNK}`)
+            assert.strict.equal(urls.some((u) => u.includes('/evil/')), false)
+            //呼叫端之 pkgRoot 不被採用: 否則找不到基準清單(離線時只用基準清單)而為 E_MANIFEST
+            let { r: err } = await guarded(() => call({ pkgRoot: path.join(fdt, 'no-such-root'), cacheDir: newDir('cache'), fetch: fetchBan, mirror: '', offline: true }))
+            assert.strict.equal(err && err.code, 'E_OFFLINE_MISSING', err && err.message)
+        })
+
+        it(`should take the own properties of a Proxy opt through descriptors, never through its get trap (V4: own properties only)`, async function() {
+            let cacheDir = newDir('cache')
+            let gets = []
+            let descs = []
+            let px = new Proxy({ cacheDir, fetch, mirror: '', offline: false, names: 'ex-sbom.exe' }, {
+                get: (t, k, r) => {
+                    gets.push(k)
+                    return Reflect.get(t, k, r)
+                },
+                getOwnPropertyDescriptor: (t, k) => {
+                    descs.push(k)
+                    return Reflect.getOwnPropertyDescriptor(t, k)
+                },
+            })
+            let r = await ensureBins(px)
+            assert.strict.deepStrictEqual(Object.keys(r), ['ex-sbom.exe'])
+            assert.strict.deepStrictEqual(gets, [])
+            assert.strict.ok(descs.includes('names') && descs.includes('cacheDir'), '各自有屬性經描述子取得')
+        })
+
+        it(`should leave a throwing accessor of a plain opt to fsEnsureBins, which rejects it with E_ARG and without the thrown value`, async function() {
+            let opt = { fetch: fetchBan, mirror: '', offline: true }
+            Object.defineProperty(opt, 'onProgress', { enumerable: true, get: boom })
+            let { r: err } = await guarded(() => call(opt))
+            assert.strict.ok(err instanceof Error && !err.sync, 'must reject, not throw synchronously')
+            assert.strict.equal(err.code, 'E_ARG')
+            assert.strict.match(err.message, /invalid opt: must be a readable object$/)
+            assert.strict.ok(!err.message.includes('SECRET'))
+        })
+
+    })
+
 })

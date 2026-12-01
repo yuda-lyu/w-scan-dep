@@ -19,6 +19,7 @@
 | R-PW-ONLY-01 | Chromium 系瀏覽器之啟動一律經自有套件 `w-playwright`(對應其帳本 R-PW-ONLY 與 R-PW-WIRING):`src`、`test`、`toolg` 無 `playwright`／`playwright-core` 之直接匯入,`package.json` 不宣告之;唯一啟動點 `src/exsbom.mjs` 有接線測試(排程第 442 項,2026-11-13 任務 20261113103344 pm-sd) | 本檔 |
 | R-PATHIN-01 | 「路徑是否位於某資料夾內」一律用 wsemi `isPathInside`,不自寫分段或字串前綴比對;基準夾本身亦算在內者另加同一路徑判定(排程第 737 項) | 本檔 |
 | R-PLAINOBJ-01 | 「是否為一般物件」(dspec 表 O1、§4 V4)一律用 wsemi `isPlainObj`,不自寫判型(排程第 789 項,2026-12-01) | 本檔 |
+| R-OPT-READER-01 | `WScanDep` 與 `WScanDep.ensureBins` 之 `opt` 一律經 wsemi `getOptReader` 讀取(dspec §4 V4 丙):只讀自有屬性、每鍵一次;`WScanDep` 之鍵皆一般之鍵,故非一般物件之 `opt` 視為未給,已移除之 `fdTools` 給了即拒(V6);`ensureBins` 轉傳下游之嚴格鍵,故非一般物件或不可讀之 `opt` 拒收(排程第 795 項,2026-12-02;sd795b 依主控裁定恢復 V6 並增 `ensureBins`) | 本檔 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
 
@@ -34,8 +35,8 @@
 4. **所啟動之執行檔一律為 `ensureBins` 回傳之路徑**(`<快取>/<sha256>/<檔名>`);執行期之資料交換檔不寫執行檔所在夾(ex-sbom 之工作目錄為 `fdOut/exsbom-work/<pid>-<6 碼>`,`src/exsbom.mjs`;scan 產物在 `fdOut/scan`).
 5. **工具取得先於 `npm install`**:取不到(離線無快取、校驗不符)即中止,不待安裝數分鐘後才失敗(`src/WScanDep.mjs` 之 `await ensureBins(…)`;其前只有 `W_NPM_INSTALL_TIMEOUT` 與三個掃描工具時限環境變數之格式驗證,見 R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01).
 6. **快取位置不可在 `fdOut` 之 `test`/`pics`/`exsbom-work` 內**(`assertToolsOutside`,`src/layout.mjs:18`;位於其內之判定見 R-PATHIN-01):`test` 為 syft 掃描目標,工具放其內會被編入 SBOM;`pics`、`exsbom-work` 每次清除.
-7. **`opt.fdTools` 已移除**(原則 14 不留相容層):`WScanDep` 之第三參數 `opt` 給了 `fdTools`(非 `undefined`／`null`,取值拋錯亦同)即 reject,訊息 `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`,指向 `W_BIN_CACHE`.(2026-11-06 起第三參數改為接受報告用語之選項 `systemName`、`packageNotes`、`debug`、`funLog`,見 R-REPORT-TEXT-01;原「第三參數一律 reject」不再成立,`opt` 不是一般物件時亦 reject.)
-8. **`floatingManifestUrl` 不轉傳**(清單信任錨為 GitHub 主幹,M5).
+7. **`opt.fdTools` 已移除**(原則 14 不留相容層;dspec V6):掃描工具之位置只由環境變數 `W_BIN_CACHE`(或 `WScanDep.ensureBins({ cacheDir })`)指定;`WScanDep` 之第三參數 `opt` 給了 `fdTools`(非 `undefined`／`null`,取值拋錯亦同)即 reject `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`,先於任何下載與寫入.2026-12-02 起經 wsemi `getOptReader` 讀(只讀自有屬性、一次;`opt` 為非一般物件時其鍵一概不讀、不拒),見 R-OPT-READER-01 規則 4.〔變更紀錄〕2026-12-02 排程第 795 項首輪曾改為「不讀取、與未宣告之鍵同樣忽略」,主控裁定(sd795b)該任務書與 V6 不符,恢復.(2026-11-06 起第三參數為報告用語之選項 `systemName`、`packageNotes`、`debug`、`funLog`,見 R-REPORT-TEXT-01.)
+8. **`floatingManifestUrl` 不轉傳**(清單信任錨為 GitHub 主幹,M5):`src/ensureBins.mjs` 依名稱排除(`NOT_FORWARDED`),不轉傳亦不讀其值(存取器不呼叫);`pkgRoot` 同(固定為本套件根).
 9. rollup UMD 之 external/globals 含 `url`、`crypto`、`stream`、`stream/promises`、`os`(及 wsemi 所用之 `fs`、`path`、`child_process`),`toolg/gDistRollup.mjs`.
 10. **測試取得外部執行檔:集中取得、時限對齊下載預算、跨程序只下載一次**(排程第 632 項,A 類第二批,2026-11-25;規格 §6 E5、§8 T9 使用端條):`mocha --parallel` 之各 worker 為不同行程,需要真執行檔之測試(約 170 MB)首次各自下載會重複且互搶(修前實測:`WScanDep.test.mjs` 與 `api-scanScope.test.mjs` 同時啟動、空快取,syft 下載 2 次/2 行程,而 16 案全綠——全綠不證明只下載一次).
     ① `package.json` 宣告 `wsemi` `^1.9.76` 以上(1.9.75 起 `fsEnsureBins` 跨程序鎖:同一快取只下載一次,他方等候後讀快取;進度事件 `wait`,觀察事件〔`onTrace`〕`lock-wait`、`lock-takeover`;1.9.76 起另有 `fsEnsureBinsBudget`,見 ③).本套件測試與 `src` 皆自 `wsemi/src/fsEnsureBins.mjs`(原始碼)取得,**不經 `dist`**(`dist` 之 UMD 內嵌其建置時之 wsemi,使用端升 wsemi 對其無效,`npm ls` 顯示 deduped 亦會誤導).
@@ -84,7 +85,8 @@
 | T7 | 同上 | 快取檔同長度竄改、截短→重新取得 |
 | T8 | 同上 | 主幹清單 404、非 JSON、schema 錯→用基準清單 |
 | 套件根與 cwd 無關、不轉傳 `floatingManifestUrl` | 同上 | 子行程於他處 cwd 載入;傳入非本 repo 之網址仍取標準主幹清單 |
-| 主函數類入口 | `test/api-wsdEntry.test.mjs` | 攔截全域 `fetch`(斷言除本機迴圈位址外未被呼叫)與 `child_process.spawn/spawnSync`(斷言啟動者為 `ensureBins` 回傳之快取路徑、工作目錄為 `exsbom-work`);取得先於 `npm install`(2026-10-29 起 npm install 經 `spawn`);快取在 `fdOut/test` 內被拒;`opt.fdTools` 與非一般物件之 `opt` 被拒(第三參數 `opt` 之報告用語見 R-REPORT-TEXT-01);靜態屬性匯出 |
+| `ensureBins(opt)` 之 `opt`(2026-12-02 sd795b;R-OPT-READER-01 規則 7) | 同上〈opt of ensureBins (V4)〉 | 非一般物件或不可讀之 `opt` 拒收;一般物件之自有屬性轉傳、`floatingManifestUrl` 與 `pkgRoot` 不轉傳亦不讀;Proxy 經描述子取值;存取器拋錯由下游以 `E_ARG` 拒絕(各案細節見 R-OPT-READER-01〈對應測試〉) |
+| 主函數類入口 | `test/api-wsdEntry.test.mjs` | 攔截全域 `fetch`(斷言除本機迴圈位址外未被呼叫)與 `child_process.spawn/spawnSync`(斷言啟動者為 `ensureBins` 回傳之快取路徑、工作目錄為 `exsbom-work`);取得先於 `npm install`(2026-10-29 起 npm install 經 `spawn`);快取在 `fdOut/test` 內被拒;`opt.fdTools` 給了被拒(V6,規則 7)、非一般物件之 `opt` 視為未給(2026-12-02 起,R-OPT-READER-01;第三參數 `opt` 之報告用語見 R-REPORT-TEXT-01);靜態屬性匯出 |
 | 版本推得 | `test/unit-toolVersions.test.mjs` | 以 sha256 比對基準清單與主幹清單副本取得版本標籤;不符為 `unknown` |
 | E5/T9 使用端條(規則 10 ①) | `test/api-ensureBinsLock.test.mjs` | 4 個真行程(子行程 `test/tools/ensureBinsLockChild.mjs`)同時取同一空快取,經假套件根複本之 `src/ensureBins.mjs`(載入 node_modules 之 wsemi 原始碼)與本機 HTTP 伺服器:每個資產伺服器端只被請求 1 次、各工具 `download` 事件恰 1 次、至少 N-1 個行程回報 `lock-wait`(伺服器扣住資產回應直到收到事件才放行,不以延時同步)、他方等候後命中快取、無 `lock-skip`/逾時、不留 `.lock-*`/`.work-*`;再取一次不再下載;持有者鎖檔 `owner.json` 之 `limitMs` 逐值等於 `fsEnsureBinsBudget`(離線、單檔清單、`totalMs` 非預設值)之值(預算函式與鎖同一算式之參照).wsemi 1.9.74(無鎖)下此案紅(syft、grype 各 4 次) |
 | 規則 10 ②③⑤ | `test/unit-binsAcquire.test.mjs` | wsemi 宣告與安裝版本 ≥ 1.9.76 且 `src/ensureBins.mjs`、`binsAcquire.mjs`(`fsEnsureBinsBudget`)皆經原始碼匯入(非 dist)、載入之 `fsEnsureBinsCore` 帶鎖;時限取得法(③):`BIN_BUDGET_MS`＝`fsEnsureBinsBudget` 對本庫清單與 `totalMs` 600000 之值且 `BIN_HOOK_MS` 為其 2 倍、鏡像與離線由環境變數決定(同取得)、預算函式拋錯不被吞、`test/` 與 `test/tools/` 無自寫算式特徵且預算與取得用同一份清單;`ensureTestBins` 之參數與時限(替身 `ensure`、替身 `budget` 回固定值 → hook 時限＝2×該值,並斷言傳給預算函式之清單、套件根、`totalMs` 與取得者一致;無 mocha context 亦求預算)、事件記錄與 `binsTrace` 判讀(含命令列離開碼 0/1/2)、各測試檔之接線(逐 describe 於首案前取得;無他檔靜態匯入 `src/ensureBins.mjs`) |
@@ -388,9 +390,9 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 1. **預設文字中立**:`src/`(含 `config.mjs` 之 `PACKAGE_NOTES`、`report.mjs` 之固定句、註解與 JSDoc)、`README.md`、`test/`、`sgud/` 不得出現特定使用端系統/專案/計畫之名稱,也不得寫使用端之現況與規劃(目前使用之版本、升版規劃).預設套件說明只留通用事實(漏洞名稱、CVSS、觸發條件、情境、套件本身之現況).測試需要系統名時一律用中立假名「範例系統」,README 範例用「某系統」.
 2. **`opt.systemName`**(S1 單行非空白字串;前後空白去除後使用;含換行或其他控制字元〔tab 除外〕、非字串、包裝物件、空白者視為未給):代入 `result.md`〈一、依賴套件掃描技術〉兩處——首句「進行{名}之依賴套件掃描」(`src/report.mjs:60`)與第 1 點「使用 syft 掃描{名}安裝依賴」(`:63`);未給時用中立說法「進行依賴套件掃描」「使用 syft 掃描已安裝之依賴」.
-3. **`opt.packageNotes`**(O1 一般物件:套件名 → `{ heading?, body }`):與預設說明合併(`mergePackageNotes`,`src/scanOpt.mjs:103`)——套件名相同者覆寫(位置不變),不同者新增於預設說明之後;`body` 必給且為非空白字串(否則該筆忽略),`heading` 選給且為單行非空白字串(否則覆寫沿用預設標題、新增用「【套件名 套件說明】」);原樣輸出、不跳脫;不改動預設說明與呼叫端之物件;以 `__proto__`、`constructor` 為鍵不污染原型(結果物件原型為 null).被 osv-scanner、grype 或 ex-sbom 任一標注之套件才顯示(`src/report.mjs:149`).
-4. **輸入檢測集中於 `parseWsdOpt`**(`src/scanOpt.mjs:138`),為 `WScanDep` 第一句(`src/WScanDep.mjs:159`,先於任何下載、讀 npm 設定與寫入;`WScanDep` 為 async,故為 reject):`opt` 為 `undefined`／`null` 視為未給;其他非一般物件(判定:wsemi `isPlainObj`,見 R-PLAINOBJ-01——原型為 `Object.prototype` 或 `null`,含他 realm 之原生 `Object` 原型;不讀 `Symbol.toStringTag`;陣列、`Date`、`Map`、class 實例、函數、包裝物件、原型為其他物件者〔含原型為無原型之物件〕、已撤銷之 Proxy 皆否;模組命名空間、`arguments`、以 `Symbol.toStringTag` 偽稱他種類之一般物件皆是〔2026-12-01 起〕)拋 `invalid opt: must be a plain object`;`opt.fdTools`(已移除之鍵)給了或取值拋錯拋 `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`;其餘鍵給了而非預期者視為未給、改用預設,不報錯;未宣告之鍵忽略;每鍵只讀一次(取值拋錯視為無效);不改寫 `opt`.
-5. **`opt.debug === true`**(其他值視為 false)時,非預期之選項另警告:固定詞彙、不含傳入之值與鍵名、同一原因每行程一次(`resetWarned()` 供測試重設);出口為 `opt.funLog(msg, info)`(函數;拋錯與回傳 rejected promise 皆吞掉),否則 `console.warn`;`funLog` 非函數時以 `console.warn` 警告該鍵.
+3. **`opt.packageNotes`**(O1 一般物件:套件名 → `{ heading?, body }`):與預設說明合併(`mergePackageNotes`,`src/scanOpt.mjs:110`)——套件名相同者覆寫(位置不變),不同者新增於預設說明之後;`body` 必給且為非空白字串(否則該筆忽略),`heading` 選給且為單行非空白字串(否則覆寫沿用預設標題、新增用「【套件名 套件說明】」);原樣輸出、不跳脫;不改動預設說明與呼叫端之物件;以 `__proto__`、`constructor` 為鍵不污染原型(結果物件原型為 null).被 osv-scanner、grype 或 ex-sbom 任一標注之套件才顯示(`src/report.mjs:149`).
+4. **輸入檢測集中於 `parseWsdOpt`**(`src/scanOpt.mjs:147`),為 `WScanDep` 第一句(`src/WScanDep.mjs:161`,先於任何下載、讀 npm 設定與寫入);**opt 之讀取一律經 wsemi `getOptReader`**(R-OPT-READER-01):`opt` 為 `undefined`／`null` 視為未給;其他非一般物件(判定同 wsemi `isPlainObj`,見 R-PLAINOBJ-01——原型為 `Object.prototype` 或 `null`,含他 realm 之原生 `Object` 原型;不讀 `Symbol.toStringTag`;陣列、`Date`、`Map`、class 實例、函數、包裝物件、原型為其他物件者〔含原型為無原型之物件〕、已撤銷之 Proxy、`getPrototypeOf` 陷阱拋錯之 Proxy 皆否;模組命名空間、`arguments`、以 `Symbol.toStringTag` 偽稱他種類之一般物件皆是)**視為未給、全取預設,不報錯**(2026-12-02 起;原 reject `invalid opt: must be a plain object`);只讀自有屬性(含不可列舉者,不讀繼承之鍵,Proxy 之 `get` 陷阱不被諮詢);各鍵給了而非預期或讀取拋錯者視為未給、改用預設,不報錯;已移除之 `fdTools` 給了(非 `undefined`／`null`,或讀取拋錯)即拋 `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`(V6,先於任何警告;R-BIN-ENSURE-01 規則 7;`opt` 為非一般物件時其鍵一概不讀、不拒);其餘未宣告之鍵不讀其值、忽略;每鍵只讀一次;不改寫 `opt`.`parseWsdOpt` 除 `fdTools` 外對任何輸入不拋錯.
+5. **`opt.debug === true`**(恰為布林 true,只取自有屬性;其他值視為 false)時,非預期或讀取拋錯之選項另警告:固定詞彙、不含傳入之值與鍵名;`systemName`、`packageNotes` 之警告由 `getOptReader` 輸出(同一 tag、同一鍵每行程一次,去重表與 wsemi 共用),`funLog` 本身、說明項(entry、heading)與未宣告之鍵由本檔輸出(同一原因每行程一次);`resetWarned()` 供測試重設兩者;出口為 `opt.funLog(msg, info)`(函數;拋錯與回傳 rejected promise 皆吞掉),否則 `console.warn`;`info` 為 `{ fn: 'w-scan-dep WScanDep', reason: 'invalid'|'unreadable'|'unknown', key: 選項名|'packageNotes'|'*' }`(2026-12-02 起;原 `{ fn: 'WScanDep', reason, key: 'opt.<選項>' }`);`funLog` 非函數或讀取拋錯時以 `console.warn` 警告該鍵;`debug` 非 true 時不讀 `funLog`.
 6. **等價**:給與原本等價之 `systemName` 與 `packageNotes.vue` 時,`result.md` 逐字等於修前產出(golden 取自修前 HEAD 之 `buildReport` 以同一夾具之產出,系統名代換為「範例系統」).`result.json`、`待更新套件.md`、輸出檔名與報告章節結構不受影響.
 7. **不用 `opt` 傳入時限或掃描範圍**:時限仍只經環境變數(R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01),掃描範圍無開關(R-SCAN-SCOPE-01).
 8. 打包產物 `dist/`、`docs/dist/`、`docs/` 為發布流程(`script.txt`:`cleanFolder` → `jsdoc` → `gDistRollup` → `genDocsDist`)自動重產,不手改;2026-11-06 修正時 `dist/`、`docs/dist/` 仍為舊產物(含舊預設文字),由發布流程重產後才中立.以新 `src/` 另編至暫存目錄之 UMD 已驗證可打包、default 匯出與靜態屬性 `ensureBins` 不變、第三參數檢測在 bundle 內生效且不含舊字樣.
@@ -402,7 +404,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | Grep `systemName\|packageNotes` 於 `src/` | `scanOpt.mjs`(檢測與合併)、`report.mjs`(代入)、`WScanDep.mjs`(傳遞與 JSDoc) | 已套 |
 | Grep `PACKAGE_NOTES` 於 `src/` | 定義 `config.mjs:41`;使用 `report.mjs` 一處(經 `mergePackageNotes`) | 已套(預設說明不被直接改動) |
 | `node node_modules/mocha/bin/mocha.js --no-parallel test/unit-reportOpt.test.mjs`,其中「未給選項…不含任何『系統』字樣」「…差異恰為…」二案 | 預設報告與預設說明不含「系統」二字,且與修前產出之差異恰為白名單 4 行 | 已套(全文釘住,新增任何特定系統用語都會失敗) |
-| Grep `parseWsdOpt(` 於 `src/` | 定義 `scanOpt.mjs:138`;使用 `WScanDep.mjs:159` 一處,在任何下載與寫入之前 | 已套 |
+| Grep `parseWsdOpt(` 於 `src/` | 定義 `scanOpt.mjs:147`;使用 `WScanDep.mjs:161` 一處,在任何下載與寫入之前 | 已套 |
 | 守門(主控私有名單掃描整個 repo) | 無命中 | 由主控發布前掃描;本庫自檢只能以上列「系統」字樣測試與 Grep 殘留 |
 
 ### 對應測試
@@ -413,8 +415,8 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | systemName(規則 2) | 同檔〈systemName〉 | 代入兩處且其餘不變;去前後空白;截圖失敗亦代入;16 種非預期值(含換行、U+2028、NUL、DEL、包裝物件)視為未給 |
 | packageNotes(規則 3) | 同檔〈packageNotes〉 | 新增(順序在預設之後)、未標注者不顯示、heading 預設、覆寫(位置不變)、只給 body 沿用預設標題、非預期 heading/entry/packageNotes 之退回預設、`Object.create(null)`、getter 拋錯、`__proto__`、預設與傳入物件不被改動(凍結物件)、原樣輸出 |
 | 等價(規則 6) | 同檔〈equivalent to the current report〉、`test/unit-readmeRestore.test.mjs`、golden `test/fixtures/report-restored-{ok,ng}.golden.md`、夾具 `test/tools/reportFixture.mjs` | 截圖成功與失敗兩種報告逐字等於修前產出;README 之還原範例(`restore-example` 標記間)取出後代換為中立假名,通過檢測且產出同一份 golden |
-| opt 檢測(規則 4、5) | `test/unit-scanOpt.test.mjs` | opt 本身(4 種視為未給、15 種無效含原型為無原型之物件與 `getPrototypeOf` 陷阱拋錯之 Proxy;2026-12-01 起模組命名空間與 `Symbol.toStringTag` 偽裝改為有效,見 R-PLAINOBJ-01〈對應測試〉)、`fdTools`(7 種值與取值拋錯)、各鍵正規化、getter/Proxy 拋錯、每鍵只讀一次、跨 realm 物件、不改寫(凍結)、`__proto__`、debug 警告(固定詞彙、不含值與鍵名、去重、funLog 路徑、async funLog 不成為 unhandledRejection) |
-| WScanDep 層(規則 4、6) | `test/api-wsdEntry.test.mjs`「should reject opt.fdTools…」「should write neutral wording…」、`test/WScanDep.test.mjs`「opt.fdTools 已移除…」 | 無效 `opt` 於任何下載與寫入前 reject(`calls`、`cfgCalls`、`netCalls` 為空,`fdOut` 不被建立);未給、`{}`、`null` 之 `result.md` 逐字相同且中立;給了則代入並附自訂說明;`result.json`(除輸出路徑)與 `待更新套件.md` 不變 |
+| opt 檢測(規則 4、5) | `test/unit-scanOpt.test.mjs` | opt 本身(4 種一般物件之未給、15 種非一般物件視為未給〔能帶屬性者帶上有效之 `systemName`、`packageNotes`、`debug`,不被讀取〕;模組命名空間與 `Symbol.toStringTag` 偽裝有效,見 R-PLAINOBJ-01〈對應測試〉)、`fdTools`(7 種值拒、其餘鍵有效仍拒、`undefined`／`null` 為未給且 debug 時不當成未宣告之鍵、讀取拋錯〔存取器、`getOwnPropertyDescriptor` 陷阱〕拒、存取器恰讀 1 次、繼承之 `fdTools` 與 Proxy 之 `get` 陷阱不被讀,見 R-OPT-READER-01)、只讀自有屬性(繼承鍵、Proxy `get` 陷阱、不可列舉、debug 非 true 不讀 funLog)、各鍵正規化、getter/Proxy 拋錯(debug 時 `unreadable`)、每鍵只讀一次、entry 只讀一次、跨 realm 物件、不改寫(凍結)、`__proto__`、debug 警告(固定詞彙、不含值與鍵名、去重、funLog 路徑與 `info` 形式、async funLog 不成為 unhandledRejection) |
+| WScanDep 層(規則 4、6) | `test/api-wsdEntry.test.mjs`「should treat an opt that is not a plain object as not given…」「should reject the removed opt.fdTools before doing anything…」「should write neutral wording…」、`test/WScanDep.test.mjs`「opt.fdTools 已移除:拒絕,且不建立 fdOut」 | 非一般物件之 `opt`(字串、帶 `systemName` 與 `fdTools` 之陣列、布林)之 `result.md` 與未給逐字相同;`opt.fdTools` 給了(含存取器、`debug` 開啟、其餘鍵無效者)於任何下載與寫入前 reject(`calls`、`cfgCalls`、`netCalls` 為空,`fdOut` 與 `fdTools` 所指之處不被建立),存取器恰讀 1 次;未給、`{}`、`null` 之 `result.md` 逐字相同且中立;給了則代入並附自訂說明;`result.json`(除輸出路徑)與 `待更新套件.md` 不變 |
 
 ### 變異(2026-11-06 sd330;腳本 `tmp/sd330/mut.mjs`〔已清理〕)
 
@@ -520,21 +522,21 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 1. 「是否為一般物件」一律用 wsemi `isPlainObj(v)`(自原始碼 `wsemi/src/isPlainObj.mjs` 匯入;須 `wsemi` ≥ 1.9.91);`src/`、`toolg/` 不另寫以 `Object.prototype.toString`、`Object.getPrototypeOf` 判型之函數.
 2. 判定結果:原型為 `Object.prototype` 或 `null`(含他 realm 之原生 `Object` 原型)為是;不讀 `Symbol.toStringTag`、不呼叫存取器、對任何輸入不拋錯(判型拋錯者為否).故以 `Symbol.toStringTag` 偽稱他種類之一般物件(含讀取該標籤即拋錯者)、模組命名空間物件、`arguments` 物件、原型被改為 `Object.prototype` 或 `null` 之內建物件(陣列、`Date`、`Error`、`RegExp`、包裝物件)為是,原型為其他物件者(含原型為無原型之物件、`class extends null` 之實例、他 realm 中 `Object.prototype.constructor` 被刪改後之物件)為否.與修前自寫版(`Object.prototype.toString` 為 `[object Object]` 且原型或原型之原型為 null)之差異逐項見 README〈Breaking changes〉2026-12-01 節(皆以 `tmp/sd789/probe.mjs`〔已清理〕對新舊 `parseWsdOpt` 實跑核對).
-3. 本規則只換判定;判定為否之後之處置依各呼叫處既有規則(`opt` 本身仍 reject `invalid opt: must be a plain object`——V4 丙之「改回視為未給」另案;`packageNotes` 與 entry 視為未給,R-REPORT-TEXT-01 規則 3~5).
+3. 本規則只換判定;判定為否之後之處置依各呼叫處既有規則(`packageNotes` 與 entry 視為未給,R-REPORT-TEXT-01 規則 3~5;`opt` 本身:2026-12-02 起經 `getOptReader` 讀取,非一般物件視為未給、不再 reject,見 R-OPT-READER-01——原記「V4 丙之『改回視為未給』另案」已於第 795 項完成).
 
 ### 盤點指令與站點全集
 
 | 盤點指令(可重跑) | 預期 |
 | --- | --- |
-| Grep `isPlainObj\(` 於 `src/`、`toolg/` | 下表「已套」三站點 |
+| Grep `isPlainObj\(` 於 `src/`、`toolg/` | 下表「已套」之直接呼叫站點(2026-12-02 起 `opt` 本身改經 `getOptReader`,不再直接呼叫,見下表) |
 | Grep `getPrototypeOf\|\[object Object\]\|toString\.call\|isPlainObject` 於 `src/`、`toolg/` | 無 |
 | Grep `typeof [a-zA-Z_.]+ [!=]== 'object'` 於 `src/`、`toolg/` | 只有下表「刻意不套」類 |
 
 | 站點 | 判準 |
 | --- | --- |
-| `src/scanOpt.mjs:142` `parseWsdOpt`(`opt` 本身) | 已套 |
-| `src/scanOpt.mjs:77` `normNotes`(`opt.packageNotes`) | 已套 |
-| `src/scanOpt.mjs:62` `normEntry`(`packageNotes` 之各 entry) | 已套 |
+| `src/scanOpt.mjs:149` `parseWsdOpt`(`opt` 本身:經 `getOptReader`,其內部判定與 `isPlainObj` 同一,wsemi `rd.opt`) | 已套(2026-12-02 起,原直接呼叫 `isPlainObj`) |
+| `src/scanOpt.mjs:84` `normNotes`(`opt.packageNotes`) | 已套 |
+| `src/scanOpt.mjs:69` `normEntry`(`packageNotes` 之各 entry) | 已套 |
 | `src/npmRegistry.mjs:94`(`npm config list --json` 之 `JSON.parse` 結果是否為物件) | 刻意不套(`JSON.parse` 只產出一般物件或陣列,現寫法與 `isPlainObj` 等價;非 opt 判定,盤查表未列) |
 | `src/updatelist.mjs:61`(`npm ls --json` 之 `JSON.parse` 結果) | 刻意不套(同上;只判是否取得物件) |
 | `test/` 內之輔助判斷(`api-wsdEntry.test.mjs:132,137`、`unit-readmeRestore.test.mjs:21`、`test/tools/binsTrace.mjs:28`) | 刻意不套(測試輔助,非產品判定) |
@@ -543,7 +545,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 | 項目 | 測試檔 | 說明 |
 | --- | --- | --- |
-| 三站點之判定 | `test/unit-scanOpt.test.mjs`〈一般物件之判定(wsemi isPlainObj; V4、表 O1)〉與〈opt itself (V4)〉 | `opt` 本身:`Symbol.toStringTag` 偽裝、模組命名空間(另斷言夾具不匯出 opt 之鍵名)、`arguments` 有效;包裝一般物件之 Proxy 有效且 `get` 陷阱未收到 `Symbol.toStringTag`;原型為無原型之物件、`getPrototypeOf` 陷阱拋錯之 Proxy 無效.`packageNotes`:`Symbol.toStringTag` 偽裝有效、帶 entry 鍵之 class 實例／`Map`／函數視為未給、原型為無原型之物件視為未給並警告.entry:`Symbol.toStringTag` 偽裝有效、帶 `body` 之 class 實例／陣列／函數／`Map`／`Date` 忽略、原型為無原型之物件忽略並警告.各站點各有只有它抓得到之案(含「拿掉判定」時可觀察之帶鍵非一般物件) |
+| 三站點之判定 | `test/unit-scanOpt.test.mjs`〈一般物件之判定(wsemi isPlainObj; V4、表 O1)〉與〈opt itself (V4)〉 | `opt` 本身:`Symbol.toStringTag` 偽裝、模組命名空間(另斷言夾具不匯出 opt 之鍵名)、`arguments` 有效;包裝一般物件之 Proxy 有效且 `get` 陷阱未收到 `Symbol.toStringTag`;原型為無原型之物件、`getPrototypeOf` 陷阱拋錯之 Proxy 為非一般物件(2026-12-02 起 `opt` 視為未給、其鍵不被讀取,不再 reject,見 R-OPT-READER-01).`packageNotes`:`Symbol.toStringTag` 偽裝有效、帶 entry 鍵之 class 實例／`Map`／函數視為未給、原型為無原型之物件視為未給並警告.entry:`Symbol.toStringTag` 偽裝有效、帶 `body` 之 class 實例／陣列／函數／`Map`／`Date` 忽略、原型為無原型之物件忽略並警告.各站點各有只有它抓得到之案(含「拿掉判定」時可觀察之帶鍵非一般物件) |
 
 執行:`npx mocha --no-parallel "test/unit-scanOpt.test.mjs" --timeout 60000`.
 
@@ -553,4 +555,59 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 - `isPlainObj` 對「無原型且自有 `constructor` 為原生 `Object` 之物件」作原型者亦判為是(wsemi 以此辨識他 realm 之 `Object.prototype`,刻意建立者無從區分),見 wsemi `isPlainObj` 之 JSDoc;反方向:他 realm 中刪除或改寫 `Object.prototype.constructor` 後建立之物件判為否.
 - 原型被改為 `Object.prototype` 或 `null` 之陣列等內建物件判為是(只看原型);dspec 表 O1 之無效例列「陣列」而定義只看原型,此類輸入之歸屬由規格端裁示(已記入 `sgud/feedback/feedback.md`),本庫隨 wsemi 之單一判定,不自行加判.
-- `opt` 之各鍵仍以 `o[k]` 讀取(`readOnce`、`fdTools`),會讀到繼承之屬性;V4「只讀自有屬性」與 V4 丙之「非一般物件之 `opt` 視為未給」同屬另案(改用 wsemi `getOptReader` 時一併處理),本規則未動.
+- (2026-12-02 已處理,見 R-OPT-READER-01)原記「`opt` 之各鍵仍以 `o[k]` 讀取,會讀到繼承之屬性;V4『只讀自有屬性』與 V4 丙之『非一般物件之 `opt` 視為未給』同屬另案」——`opt` 之各鍵改經 `getOptReader`,兩者皆已做.`packageNotes` 之各 entry 之 `body`、`heading` 仍以 `readOnce`(`o[k]`)讀取(entry 為 `isPlainObj` 判定之一般物件,繼承鍵只可能來自 `Object.prototype` 被污染),不屬 `opt` 之鍵,未動.
+
+## R-OPT-READER-01 `WScanDep` 與 `WScanDep.ensureBins` 之 opt 一律經 wsemi `getOptReader` 讀取
+
+排程第 795 項(2026-12-02,任務 sd795;第 789 項 sd789 〈需裁示〉1 之另案;最末輪 sd795b 依主控裁定:恢復 V6 之 `opt.fdTools` 拒絕、`ensureBins(opt)` 依 V4 丙處理);依 dspec〈輸入參數之檢測機制〉§4 V4(使用者 2026-11-30 裁示丙)、V5、V6、V7、V8、V11、V16、K3、K9、§11 第 660 行〈寫入或刪除目標之路徑 opt 比照〉.原則 14:不留相容.
+
+### 規則(程式碼須長成什麼樣)
+
+1. **`opt` 之讀取只經 `getOptReader(TAG, opt)`**(`WScanDep`:`src/scanOpt.mjs:149`,`TAG` 為 `'w-scan-dep WScanDep'`;`ensureBins`:`src/ensureBins.mjs:76`,`TAG` 為 `'w-scan-dep ensureBins'`):不自寫以 `o[k]`、`Object.keys`、lodash `get`、解構展開讀 `opt` 之鍵之函數(entry 層之 `readOnce` 不屬 `opt` 之鍵,見 R-PLAINOBJ-01〈已知限制〉).只讀自有屬性、經描述子取值(Proxy 只觸發 `getOwnPropertyDescriptor`,`get` 陷阱不被諮詢)、每鍵只取一次.
+2. **`WScanDep` 無嚴格鍵**(`systemName`、`packageNotes`、`debug`、`funLog` 皆為報告用語與警告出口之一般之鍵;輸出資料夾 `fdOut` 為必須參數而非 `opt` 之鍵,無安全、資料口徑、寫入目標之 `opt` 鍵,故第 660 行〈寫入目標之路徑 opt〉不適用、不用 `rd.strict`、無整數鍵):`opt` 給了而非一般物件(`rd.opt` 為 `'invalid'`)或判型即拋錯(`'unreadable'`)時,各鍵視為未給、全取預設,不報錯、不警告(V4 丙);`parseWsdOpt` 除 `opt.fdTools`(規則 4)外對任何輸入不拋錯.已移除之 `fdTools` 之拒絕(V6)不使 `WScanDep` 成為「有嚴格鍵」:V6 之 reject 經 `rd.status` 判定,`opt` 為非一般物件時其鍵一概不讀、不拒(2026-12-02 sd795b 之解讀,dspec V4 之嚴格鍵指 §11 之 K3 例外之鍵,V6 不在其列).
+3. **各鍵依其種類以 `rd(key, def, check, desc, defDesc)` 讀**:`systemName`(S1 單行非空白字串,預設 `''`)、`packageNotes`(O1 一般物件,於 `check` 內整理並保留其結果〔檢測之值即使用之值,K4〕,預設只用預設說明);給了而非預期或讀取拋錯 → 取預設,`debug` 時由 `getOptReader` 警告(`invalid opt.<鍵>: must be <desc>, using default <defDesc>`).`debug`、`funLog` 取自 `rd.debug`、`rd.funLog`(`funLog` 只於 `debug` 為 true 時才讀).
+4. **已移除之鍵 `opt.fdTools` 給了即拒**(V6、原則 14;R-BIN-ENSURE-01 規則 7):`rd.status('fdTools') !== 'absent'`(給了〔非 `undefined`／`null`〕或讀取拋錯)即拋 `REMOVED_FDTOOLS`(`invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`,指向 `W_BIN_CACHE`),`src/scanOpt.mjs:152`,先於任何警告、下載與寫入;只讀自有屬性、一次(繼承之 `fdTools`、Proxy 之 `get` 陷阱不被讀).**其餘未宣告之鍵不讀其值**(V7):`debug` 時以 `Reflect.ownKeys`(只列自有之字串鍵名,不取描述子、不呼叫存取器)判斷是否有未宣告之鍵,提示一次,不含鍵名;`fdTools`(此處只可能為 `undefined`／`null`)不算未宣告.〔變更紀錄〕sd795 首輪(主控任務書「給了該鍵之處置依 V4:未知鍵不讀」)曾改為不讀取、忽略,主控裁定該任務書未對照 V6,sd795b 恢復.
+5. **警告之出口與 `info`**:同 R-REPORT-TEXT-01 規則 5;本檔自行輸出者(`funLog` 本身、說明項 entry／heading、未宣告之鍵)與 `getOptReader` 輸出者之 `info` 同形(`{ fn: TAG, reason, key }`).
+6. **相依**:`wsemi` ≥ 1.9.91(`getOptReader` 之 `rd.opt`、`rd.status`、只讀自有屬性),`package.json` 現為 `^1.9.93`.
+7. **`WScanDep.ensureBins(opt)` 為有嚴格鍵之轉傳入口**(2026-12-02 sd795b;V4 丙、V8、V16):下游 wsemi `fsEnsureBins`(1.9.93)之 `cacheDir`、`mirror`、`offline`、`fetch`、`names` 等給了而無效即 `E_ARG`,但其本身以 `get(opt, …)` 讀取、不拒類別實例等非一般物件;故本入口(`src/ensureBins.mjs`):①`opt` 給了而非一般物件(`rd.opt` 為 `'invalid'`)或不可讀(`'unreadable'`;或列鍵、取描述子拋錯)→ reject `invalid opt: must be a readable object`(同 `rd.strict` 之訊息,V19、不帶值;`code` 為 `'E_ARG'`、`step` 為 `'argument'` 同下游之引數錯誤),先於任何下載與建立資料夾,**以 reject 回報**(`ensureBins` 為 async,不同步拋出);②一般物件(含原型為 `null`)只取其自有屬性,逐鍵複製描述子(`forwardOpt`:資料屬性取當下之值,存取器照原樣交下游、本層不呼叫,故每鍵只由下游讀一次、讀取拋錯由下游以 `E_ARG` 拒絕),不展開類別實例之鍵;③`floatingManifestUrl`(會改變清單之信任錨)與 `pkgRoot`(固定為本套件根)依名稱排除、**不讀其值**;④轉傳之鍵之檢測仍由下游(V8).`opt` 為 `undefined`／`null` 視為未給.
+
+### 盤點指令與站點全集
+
+| 盤點指令(可重跑) | 預期 | 判準 |
+| --- | --- | --- |
+| Grep `getOptReader` 於 `src/` | `scanOpt.mjs:18` 匯入、`:39` `resetWarned`、`:149` 呼叫;`ensureBins.mjs:7` 匯入、`:76` 呼叫 | 已套 |
+| Grep `fdTools` 於 `src/` | `scanOpt.mjs:23` `REMOVED_FDTOOLS`、`:152` 經 `rd.status` 判定、`:188` 排除於未宣告之鍵;其餘為註解與 JSDoc;無 `opt.fdTools`、`opt['fdTools']` 之直接讀取 | 已套 |
+| Grep `opt\.[a-zA-Z]+\|opt\[\|o\[k\]` 於 `src/scanOpt.mjs`、`src/WScanDep.mjs`(排除註解) | 無對 `opt` 之直接屬性讀取;`readOnce(raw|custom, …)` 只讀 entry 與 `packageNotes` 之值 | 已套 |
+| Grep `Object\.keys\(opt\|\.\.\.opt\|opt \|\|` 於 `src/WScanDep.mjs`、`src/scanOpt.mjs` | 無 | 已套 |
+| `src/exsbom.mjs`、`src/npmRegistry.mjs`、`src/updatelist.mjs` 之 `opt` 參數(內部函數,不對外匯出;`exsbom` 之 `opt.snapshot`、`opt.workRoot` 等為測試注入) | 不屬 `WScanDep` 之 `opt`,不在本規則 | 刻意不套 |
+| Grep `\.\.\.o\b\|\|\| {}\|opt \|\|` 於 `src/ensureBins.mjs` | 無(不再以解構展開 `opt`) | 已套(2026-12-02 sd795b) |
+| `src/ensureBins.mjs` 之 `opt`(`WScanDep.ensureBins` 靜態屬性;規則 7) | `forwardOpt` 為轉傳之唯一站點,`:73-83` 入口 | 已套(2026-12-02 sd795b) |
+
+### 對應測試
+
+| 項目 | 測試檔 | 說明 |
+| --- | --- | --- |
+| 規則 2(非一般物件視為未給) | `test/unit-scanOpt.test.mjs`〈opt itself (V4)〉 | 15 種非一般物件(能帶屬性者帶有效之 `systemName`、`packageNotes`、`debug`、`fdTools`)皆不拋錯、`systemName` 為 `''`、無說明、無警告;另〈一般物件之判定〉之「原型為無原型之物件」案 |
+| 規則 4(`fdTools`,V6) | 同檔〈removed key opt.fdTools (V6)〉 | 7 種值(`'C:/x/tools'`、空字串、`0`、`false`、`{}`、`['a']`、`'x'`)皆拋 `REMOVED_FDTOOLS`;其餘鍵皆有效或皆無效、`debug` 開啟時仍先拒且不輸出警告、訊息不含傳入之值;`undefined`／`null` 為未給,`debug` 時不當成未宣告之鍵;讀取拋錯(存取器、`getOwnPropertyDescriptor` 陷阱拋錯之 Proxy)拒;存取器恰讀 1 次;繼承之 `fdTools`(`Object.prototype`)與 Proxy 之 `get` 陷阱不被讀取;`opt` 為非一般物件時其上之 `fdTools` 不被讀取、不拒(〈opt itself (V4)〉表之 `withKeys`) |
+| 規則 1、4(只讀自有屬性、未宣告之鍵) | 同檔〈only own properties of opt are read〉 | `Object.prototype` 上之同名鍵(`systemName`、`debug`)不被讀取;Proxy 之 `get` 陷阱不被諮詢;`debug` 開啟列未宣告之鍵時不取其描述子、不呼叫其存取器;`debug` 非 true 時不讀 `funLog`(只讀一次);不可列舉之自有屬性為給了 |
+| 規則 3、5(讀取拋錯、`info`) | 同檔〈opt.debug 與 opt.funLog〉、〈opt.packageNotes〉 | 讀取拋錯之 `systemName`、`packageNotes`、`funLog` 取預設並於 `debug` 時警告(`reason: 'unreadable'`);`info` 之形式;entry 之 `body` 只讀一次 |
+| 規則 4(WScanDep 層) | `test/api-wsdEntry.test.mjs`「should reject the removed opt.fdTools before doing anything…」「should treat an opt that is not a plain object as not given…」、`test/WScanDep.test.mjs`「opt.fdTools 已移除:拒絕,且不建立 fdOut」 | 見 R-REPORT-TEXT-01 之對應測試 |
+| 規則 7(`ensureBins`) | `test/api-ensureBins.test.mjs`〈opt of ensureBins (V4)〉 | ①17 種非一般物件或不可讀之 `opt`(字串、數字、布林、`Symbol`、`BigInt`、陣列、`Date`、`Map`、函數、class 實例、包裝物件、原型為無原型之物件、已撤銷之 Proxy、`getPrototypeOf`／`ownKeys`／`getOwnPropertyDescriptor` 陷阱拋錯之 Proxy;能帶屬性者帶有效之 `cacheDir`、`fetch`〔指向本機假伺服器〕、`mirror`、`offline`)皆 reject(非同步拋出)`invalid opt: must be a readable object`、`code` `E_ARG`、`step` `argument`,假伺服器零請求、全域 `fetch`(禁用)零呼叫、`opt` 之 `cacheDir` 與守門之快取根皆未被建立;②`undefined`、`null`、`{}`、原型為 `null` 之 `opt`(帶 `names`)通過檢查而止於下游之 `E_OFFLINE_MISSING`(`err.missing` 為所給之 `names`);③存取器恰由下游讀 1 次、`floatingManifestUrl` 與 `pkgRoot` 之存取器 0 次、呼叫端之 `pkgRoot` 不被採用;④Proxy 之 `get` 陷阱不被諮詢、自有屬性經描述子取得;⑤存取器拋錯由下游以 `E_ARG` 拒絕且不帶所拋之值.全部案於離線、空鏡像、專屬快取根、全域 `fetch` 禁用下執行(守門,使修前版本亦不連外) |
+
+執行:`npx mocha --no-parallel "test/unit-scanOpt.test.mjs" "test/api-ensureBins.test.mjs" "test/api-wsdEntry.test.mjs" --timeout 180000`.
+
+### 變異(2026-12-02 sd795;腳本 `tmp/sd795/mut.mjs`〔已清理〕,鏡像根 `tmp/sd795/mut/<id>/`)
+
+對照組 `unit-scanOpt` 91 通過/0 失敗;12 個變異皆被抓到(紅案數):M1 非一般物件改回 reject 16、M2 `systemName` 改以 `opt[k]` 讀 15、M3 仍讀取 `fdTools` 3、M4 未宣告之鍵改以 `Object.keys` 列 1、M5 `fdTools` 自未宣告之鍵排除 1、M6 `debug` 非 true 時亦查 `funLog` 狀態 1、M7 `resetWarned` 不重設 `getOptReader` 5、M8 `packageNotes` 檢測後再讀 1、M9 拿掉 `funLog` 非函數之警告 2、M10 `info` 之 `fn` 改回舊形式 1、M11 `systemName` 之檢查放寬 1、M12 `packageNotes` 之檢查拿掉 2.修前(舊 `src/scanOpt.mjs`)跑新 `unit-scanOpt`:61 通過/30 失敗;`api-wsdEntry` 新案 1 紅.
+
+### 變異(2026-12-02 sd795b;腳本 `tmp/sd795b/mut.mjs`〔已清理〕,鏡像根 `tmp/sd795b/mut/<id>/`;每次改碼後全部重跑)
+
+對照組 `unit-scanOpt` 93 通過/0 失敗、`api-ensureBins` 22 通過/0 失敗;30 個變異皆被抓到(紅案數;scanOpt 者跑 `unit-scanOpt`、ensureBins 者跑 `api-ensureBins`):沿用 sd795 者 M1 非一般物件改回 reject 16、M2 `systemName` 改以 `opt[k]` 讀 15、M4 未宣告之鍵改以 `Object.keys` 列 1、M6 `debug` 非 true 時亦查 `funLog` 狀態 1、M7 `resetWarned` 不重設 `getOptReader` 5、M8 `packageNotes` 檢測後再讀 1、M9 拿掉 `funLog` 非函數之警告 2、M10 `info` 之 `fn` 改回舊形式 1、M11 `systemName` 之檢查放寬 1、M12 `packageNotes` 之檢查拿掉 2(sd795 之 M3「仍讀取 `fdTools`」與 M5「`fdTools` 自未宣告之鍵排除」隨裁定改寫為下列 V1~V7);V6 之恢復:V1 拿掉 `fdTools` 之拒絕 11、V2 讀取拋錯之 `fdTools` 被放行 1、V3 `fdTools` 改以 `opt[k]` 讀 10、V4 未宣告之鍵之提示不排除 `fdTools` 1、V5 `fdTools` 為 `null` 亦拒 1、V6 `fdTools` 之拒絕移到警告之後 1、V7 訊息被改 10;`ensureBins`:E1 拿掉非一般物件之拒收 1、E2 轉傳改回解構展開 4、E3 `floatingManifestUrl` 被轉傳 2、E4a 呼叫端之 `pkgRoot` 被複製 1、E4b 不設 `pkgRoot` 19、E5 拒收之錯誤不帶 `code` 1、E5b 不帶 `step` 1、E6 非 async(同步拋出)1、E7 列鍵或取描述子拋錯被吞 1、E8 轉傳時逐鍵取值(於本層呼叫存取器或 `get` 陷阱)1、E9 不可讀之 `opt` 被放行 1、E10 `opt` 未給時亦列鍵 1、E11 訊息被改 1.E8 於初版測試存活(存取器恰讀 1 次與下游拒絕之訊息皆不分辨本層或下游讀取),補「Proxy 之 `get` 陷阱不被諮詢」案後被抓到.修前(sd795 結束時之 `src/scanOpt.mjs`、`src/ensureBins.mjs`)跑新測試:`unit-scanOpt` 與 `api-ensureBins` 合計 99 通過/16 失敗(`unit-scanOpt` 12:V6 之 7 種值、其餘鍵有效仍拒、`undefined`／`null` 之 `debug` 提示、讀取拋錯、存取器只讀一次、`get` 陷阱;`api-ensureBins` 4:拒收案、轉傳案、Proxy `get` 陷阱案、存取器拋錯案;「`undefined`／`null`／`{}` 通過」案修前亦綠,為守門),`api-wsdEntry` 新案「reject the removed opt.fdTools」1 紅.
+
+### 已知限制
+
+- **`ensureBins` 對轉傳之鍵不檢測**(V8,由下游 `fsEnsureBins` 負責):wsemi 1.9.92 起 `fsEnsureBins` 對給了而無效之 `opt.cacheDir` 拋 `E_ARG`(原靜默改走預設),經本入口轉傳之使用端受其影響(本套件之文件與測試皆未依賴舊行為).wsemi 1.9.93 之 `fsEnsureBins` 本身不拒類別實例、陣列、`Map` 等非一般物件之 `opt`(逐一以其自有可列舉鍵為 opt,字串視為 `{ 0: 'x' }`;只拒已撤銷之 Proxy),故非一般物件之拒收由本入口負責(已列回饋,`sgud/feedback/feedback.md`).
+- **`opt.floatingManifestUrl` 給了而被靜默忽略**:本入口不轉傳亦不讀(信任錨);給了不拒、`debug` 時亦不提示(K3 之警告出口屬下游).
+- **debug 警告之去重表與 wsemi 共用**(上限 256 筆,滿了即不再警告):`systemName`、`packageNotes` 之警告受其限;`resetWarned()` 亦重設 wsemi 之整張表(僅供測試).
+- `info.key` 於「未宣告之鍵」為 `'*'`(`getOptReader` 無對應之詞彙).
+- 說明項之 `body`、`heading` 讀法(`readOnce`)不屬本規則,見 R-PLAINOBJ-01〈已知限制〉.

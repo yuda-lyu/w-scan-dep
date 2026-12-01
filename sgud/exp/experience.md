@@ -206,3 +206,16 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 - **「拿掉判定」之變異要帶鍵之非一般物件才看得出**：無鍵之 class 實例作為 `packageNotes`，拿掉判定後 `Object.keys` 仍為空、結果同為「視為未給」，測不出；改用帶 entry 鍵（`semver`）或帶 `body` 之 class 實例／陣列／`Map`／函數。補後 M5（拿掉 packageNotes 判定）由 3 紅增為 4 紅、M6（拿掉 entry 判定）由 1 紅增為 2 紅。
 - **全套於高負載下之兩案偶發失敗與本次無關**：首次全套 477/2——`api-wsdEntry` 之「user-level include=dev」案 npm 以 `0xC0000409`（3221226505）原生崩潰、`captureExSbom` 之「呼叫端已設 PORT」案 PowerShell 查埠失敗（排鎖時等待原因為可用記憶體與 CPU）；兩檔單獨重跑 40/0，兩案各連跑 5 次皆綠。
 - **`npm i wsemi@1.9.91` 照例補了 `package.json` 檔尾換行**，以 `tmp/` 腳本還原（同上 11-25 之例）；鎖檔之根 `version` 由 npm 同步，未手改。
+
+## `opt` 讀取改經 wsemi `getOptReader`（2026-12-02，任務 sd795，排程第 795 項）
+
+- **接手先核 `package.json` 之 wsemi 版本，不信 `state.md` 之舊記載**：`state.md` 寫 `^1.9.91`，實為使用端之連動更新已升至 `^1.9.93`（HEAD 即如此）；本輪因而不需升版，只需核對 1.9.91→1.9.93 之破壞性變更與本套件之關係（`isPathInside`、`fsEnsureBins` 之 `cacheDir`：後者經 `WScanDep.ensureBins` 原樣轉傳，見規則帳本 R-OPT-READER-01〈已知限制〉）。
+- **`rd.status('funLog')` 會讀 `funLog`**：`getOptReader` 只在 `debug` 恰為 true 時預讀 `funLog`；之後若在 `debug` 非 true 時呼叫 `rd.status('funLog')`，該鍵才首次被讀（存取器被呼叫）。須先判 `rd.debug`（變異 M6 以「debug 非 true 時存取器不被呼叫」之案抓到）。
+- **`rd()` 之警告以（tag, 鍵）去重且與 wsemi 共用，測試中同一鍵第二次警告須先 `resetWarned()`**：「讀取拋錯」案連續兩次呼叫 `systemName` 之警告，第二次被去重而斷言落空；`resetWarned` 須同時重設 `getOptReader.resetWarned()`（變異 M7）。
+- **要證明「不讀其值」須涵蓋三層**：存取器不被呼叫、Proxy 之 `get` 陷阱未收到該鍵、Proxy 之 `getOwnPropertyDescriptor` 陷阱未收到該鍵。第三層抓到「`debug` 時以 `Object.keys` 列未宣告之鍵」（會對每個自有鍵取描述子）→ 改 `Reflect.ownKeys`（只觸發 `ownKeys` 陷阱；代價：不可列舉之自有鍵亦算「存在」，與 `getOptReader` 之自有屬性語意一致）。
+- **非一般物件之 `opt` 之測試要帶有效之鍵**（陣列帶 `systemName`、`debug: true` 等）：無鍵時「視為未給」與「仍讀其鍵」同為預設值，變異（仍讀鍵）不可觀察。
+- **完整掃描檔（`WScanDep.test.mjs`）內「給了即 reject」之案，改為「忽略」後會跑完整掃描（連網）**：此類案改放 `api-wsdEntry.test.mjs`（攔截 spawn／fetch 之替身管線）；該檔之 `makeFakePkg` 以工作目錄之 `./src` 複製成假套件根，故修前紅之鏡像根須以鏡像根為 cwd（`quiet-run --cwd`），不能只換 `src` 之 import 路徑。
+- **任務書之處置須先對照規格再動工(2026-12-02 sd795b)**:首輪依主控任務書「給了該鍵之處置依 V4:未知鍵不讀」將已移除之 `opt.fdTools` 改為忽略,與 dspec V6(已移除之鍵給了即無效)互斥,經主控裁定恢復;改前 Grep 規格之 V 條(`V6`)與本庫舊測試(`fdTools`)即可發現張力(首輪已於報告列〈需裁示〉1,主控採 V6).恢復 V6 時之細節:經 `rd.status('fdTools')` 判定,`undefined`／`null` 為未給(同原行為與 V5),讀取拋錯即拒(V11),「未宣告之鍵」之提示須排除 `fdTools`,`opt` 為非一般物件時其鍵一概不讀、不拒。
+- **轉傳入口之 `opt`(`ensureBins`)不能只靠下游**:wsemi 1.9.93 之 `fsEnsureBins` 有嚴格鍵,但對類別實例、陣列、`Map` 等非一般物件之 opt 照樣以其自有可列舉鍵採用(只拒已撤銷之 Proxy);須自己判 `rd.opt`。轉傳時**複製描述子而不取值**(`Object.getOwnPropertyDescriptor` → `Object.defineProperty`),使存取器只由下游讀一次、讀取拋錯由下游以 `E_ARG` 處置;改為逐鍵 `opt[k]` 取值之變異(E8)於初版測試存活——「恰讀 1 次」與「下游拒絕之訊息」皆不分辨由哪一層讀,須以「Proxy 之 `get` 陷阱不被諮詢」才分得出。`ensureBins` 改為 async 後,拒收以 reject 回報(V16);測試以同步呼叫取回 Promise 判定「未同步拋出」(`catchErr` 以 `await fun()` 包覆,同步拋出與 reject 不分)。
+- **修前紅之守門**:拒收類案之修前版會走到下游而「連外」或寫入;測試內以離線(`W_BIN_OFFLINE`)、空鏡像、專屬快取根與禁用全域 `fetch` 守門(skill role-coder-for-test §5.2),修前版只會以 `E_OFFLINE_MISSING` 失敗、不連外。
+- **下游盤點用 node 腳本逐套件掃 `src`／`test`／`toolg`**：Grep 工具之 `glob` 不支援大括號內之 `!` 排除（本套件自身之檔照列、排除失效）；自有套件群共 137 個套件無依賴 `w-scan-dep` 者，另 2 個套件之註解提及（其中一處之敘述「同 w-scan-dep 明確拒絕已移除之 `opt.fdTools`」已與本輪行為不同，只列不改）。

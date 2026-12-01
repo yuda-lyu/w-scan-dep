@@ -5,8 +5,10 @@ import * as moduleNs from './tools/reportFixture.mjs'
 
 
 //2026-11-06 sd330: WScanDep 第三參數 opt(systemName、packageNotes、debug、funLog)之檢測
-//規格: dspec〈輸入參數之檢測機制〉§4 V4(opt 本身: undefined/null 視為未給, 其他非一般物件無效)、V5/K3(各鍵給了而非預期者視為未給、改用預設, 不報錯)、
-//V6(已移除之鍵 fdTools 給了即無效)、V7(未宣告之鍵忽略)、V9(不改寫呼叫端之 opt)、V11(每鍵只讀一次, 讀取拋錯即無效)、K3 debug(true 時警告, 固定詞彙、不含傳入之值、每行程每原因一次)、V19 訊息格式
+//2026-12-02 sd795(第 795 項): opt 改經 wsemi getOptReader 讀取; 本函數之鍵皆為一般之鍵(無 K3 例外之嚴格鍵), 故非一般物件之 opt 視為未給(V4 丙); 已移除之 fdTools 給了仍拒(V6, 經 getOptReader 讀)
+//規格: dspec〈輸入參數之檢測機制〉§4 V4(opt 本身: undefined/null 視為未給; 須為一般物件, 只讀其自有屬性、每鍵只取一次; 非一般物件或判型即拋錯者, 一般之鍵全取預設、不報錯)、
+//V5/K3(各鍵給了而非預期者視為未給、改用預設, 不報錯)、V6(已移除之鍵 fdTools 給了即無效)、V7(其餘未宣告之鍵忽略且不讀其值)、V9(不改寫呼叫端之 opt)、
+//V11(每鍵只讀一次, 讀取拋錯即無效)、K3 debug(true 時警告, 固定詞彙、不含傳入之值、每行程同一鍵或同一原因一次)、V19 訊息格式
 describe('parseWsdOpt (WScanDep third argument)', function() {
 
     let warns = []
@@ -53,19 +55,21 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
             return p.proxy
         })()
         //2026-12-01 sd789: 改以 wsemi isPlainObj 判定後, 模組命名空間物件與以 Symbol.toStringTag 偽裝者改為有效(見下方〈一般物件之判定〉), 自本表移出;
-        //原型為「無原型之物件」者(Object.create(Object.create(null)))改為無效, 加入本表
-        let protoTrapThrows = new Proxy({}, { getPrototypeOf: () => boom(SECRET) }) //V4: 判型即拋錯(getPrototypeOf 陷阱)
-        for (let [label, v] of [['字串', 'x'], ['數字', 1], ['布林 true', true], ['布林 false', false], ['陣列', []], ['Date', new Date()], ['Map', new Map()], ['函數', () => ({})], ['class 實例', new (class A {})()], ['包裝物件', Object('x')], ['Symbol', Symbol('s')], ['BigInt', 1n], ['原型為無原型之物件(Object.create(Object.create(null)))', Object.create(Object.create(null))], ['已撤銷之 Proxy', revoked], ['getPrototypeOf 陷阱拋錯之 Proxy', protoTrapThrows]]) {
-            it(`${label}: 無效, 拋 invalid opt: must be a plain object, 且訊息不含傳入之值`, function() {
-                let err = null
-                try {
-                    parseWsdOpt(v)
-                }
-                catch (e) {
-                    err = e
-                }
-                assert.strict.ok(err instanceof Error, label)
-                assert.strict.equal(err.message, 'invalid opt: must be a plain object')
+        //原型為「無原型之物件」者(Object.create(Object.create(null)))改為非一般物件, 加入本表
+        //2026-12-02 sd795: 非一般物件之 opt 由 reject 改為視為未給(V4 丙: 本函數無嚴格鍵); 能帶自有屬性者皆帶上有效之 systemName、packageNotes 與 debug,
+        //使「仍讀其鍵」之實作可觀察(結果會代入範例系統或輸出警告);fdTools: 'x' 亦帶上: V6 之 reject 只對一般物件之 opt 之自有屬性(經 getOptReader 讀),
+        //非一般物件之 opt 其鍵一概不讀,故不拒(2026-12-02 sd795b 之解讀,見規則帳本 R-OPT-READER-01 規則 4)
+        let protoTrapThrows = new Proxy({ systemName: '範例系統', debug: true }, { getPrototypeOf: () => boom(SECRET) }) //V4: 判型即拋錯(getPrototypeOf 陷阱)
+        let withKeys = (o) => Object.assign(o, { systemName: '範例系統', packageNotes: { semver: { body: 'B' } }, debug: true, fdTools: 'x' })
+        for (let [label, v] of [['字串', 'x'], ['數字', 1], ['布林 true', true], ['布林 false', false], ['陣列', withKeys([])], ['Date', withKeys(new Date())], ['Map', withKeys(new Map())], ['函數', withKeys(() => ({}))], ['class 實例', withKeys(new (class A {})())], ['包裝物件', withKeys(Object('x'))], ['Symbol', Symbol('s')], ['BigInt', 1n], ['原型為無原型之物件(Object.create(Object.create(null)))', withKeys(Object.create(Object.create(null)))], ['已撤銷之 Proxy', revoked], ['getPrototypeOf 陷阱拋錯之 Proxy', protoTrapThrows]]) {
+            it(`${label}: 非一般物件, 視為未給(取預設, 其自有之鍵不被讀取), 不拋錯、不警告`, function() {
+                let r = null
+                assert.strict.doesNotThrow(() => {
+                    r = parseWsdOpt(v)
+                }, label)
+                assert.strict.equal(r.systemName, '', label)
+                assert.strict.deepStrictEqual({ ...r.packageNotes }, {}, label)
+                assert.strict.deepStrictEqual(warns, [], label) //debug 亦讀不到(V4: 一般之鍵全部視為未給)
             })
         }
 
@@ -122,8 +126,9 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
                 assert.strict.ok(!got.includes(Symbol.toStringTag), '判型時不得讀取 Symbol.toStringTag')
             })
 
-            it('原型為無原型之物件者無效(原型非 Object.prototype 亦非 null), 拋 invalid opt: must be a plain object', function() {
-                assert.strict.throws(() => parseWsdOpt(protoNull({ systemName: '範例系統' })), (e) => e.message === 'invalid opt: must be a plain object')
+            it('原型為無原型之物件者非一般物件(原型非 Object.prototype 亦非 null): 視為未給, 其 systemName 不被採用(2026-12-02 起不拋錯)', function() {
+                let r = parseWsdOpt(protoNull({ systemName: '範例系統' }))
+                assert.strict.equal(r.systemName, '')
             })
 
         })
@@ -183,38 +188,159 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
 
     })
 
+    //dspec V6: 已移除之鍵 opt.fdTools 給了即無效, 訊息指出改用之鍵(原則 14 不留相容); 經 getOptReader 讀(只讀自有屬性、一次: V4、V11)
+    //(2026-12-02 sd795 曾改為不讀取而忽略, 經主控裁定〔sd795b〕恢復 V6; opt 非一般物件時其上之 fdTools 不被讀取, 見〈opt itself (V4)〉表之 withKeys)
     describe('removed key opt.fdTools (V6)', function() {
+
+        let REMOVED = 'invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)'
+        let isRemoved = (e) => e instanceof Error && e.message === REMOVED
 
         for (let v of ['C:/x/tools', '', 0, false, {}, ['a'], 'x']) {
             it(`fdTools 為 ${JSON.stringify(v)}: 拋錯, 指向 W_BIN_CACHE`, function() {
-                let err = null
-                try {
-                    parseWsdOpt({ fdTools: v })
-                }
-                catch (e) {
-                    err = e
-                }
-                assert.strict.ok(err instanceof Error)
-                assert.strict.equal(err.message, 'invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)')
+                assert.strict.throws(() => parseWsdOpt({ fdTools: v }), isRemoved)
             })
         }
 
-        it('其餘鍵皆有效時 fdTools 仍使整個 opt 無效', function() {
-            assert.strict.throws(() => parseWsdOpt({ systemName: '範例系統', fdTools: 'x' }), /opt\.fdTools: removed/)
+        it('其餘鍵皆有效時 fdTools 仍使整個 opt 無效; debug 開啟時亦先拒, 不輸出任何警告; 訊息不含傳入之值(K9)', function() {
+            assert.strict.throws(() => parseWsdOpt({ systemName: '範例系統', fdTools: 'x' }), isRemoved)
+            assert.strict.throws(() => parseWsdOpt({ debug: true, systemName: 5, packageNotes: 5, fdTools: SECRET }), isRemoved)
+            assert.strict.deepStrictEqual(warns, [])
         })
 
-        it('fdTools 為 undefined 或 null 視為未給(V5), 不拋錯', function() {
+        it('fdTools 為 undefined 或 null 視為未給(V5), 不拋錯; debug 開啟時亦不當作未宣告之鍵提示', function() {
             assert.strict.doesNotThrow(() => parseWsdOpt({ fdTools: undefined }))
             assert.strict.doesNotThrow(() => parseWsdOpt({ fdTools: null }))
+            parseWsdOpt({ debug: true, fdTools: undefined })
+            assert.strict.deepStrictEqual(warns, [])
+            parseWsdOpt({ debug: true, fdTools: null })
+            assert.strict.deepStrictEqual(warns, [])
         })
 
         //V11: 讀取拋錯(存取器、Proxy)即無效, 不得當成「未給」而放行已移除之鍵
-        it('fdTools 之取值拋錯(存取器、Proxy get)視為無效: 拋錯, 不放行', function() {
+        it('fdTools 之取值拋錯(存取器、Proxy 之 getOwnPropertyDescriptor 陷阱)視為無效: 拋錯, 不放行', function() {
             let opt = {}
             Object.defineProperty(opt, 'fdTools', { enumerable: true, get: () => boom(SECRET) })
-            assert.strict.throws(() => parseWsdOpt(opt), (e) => e.message === 'invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)')
-            let px = new Proxy({}, { get: (t, k, r) => (k === 'fdTools' ? boom(SECRET) : Reflect.get(t, k, r)) })
-            assert.strict.throws(() => parseWsdOpt(px), (e) => e.message === 'invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)')
+            assert.strict.throws(() => parseWsdOpt(opt), isRemoved)
+            let px = new Proxy({}, { getOwnPropertyDescriptor: (t, k) => (k === 'fdTools' ? boom(SECRET) : Reflect.getOwnPropertyDescriptor(t, k)) })
+            assert.strict.throws(() => parseWsdOpt(px), isRemoved)
+        })
+
+        //V4(只讀自有屬性)、V11(每鍵只讀一次)
+        it('fdTools 只讀一次: 存取器(回 undefined 視為未給)恰呼叫 1 次', function() {
+            let n = 0
+            let opt = {}
+            Object.defineProperty(opt, 'fdTools', {
+                enumerable: true,
+                get: () => {
+                    n++
+                    return undefined
+                },
+            })
+            assert.strict.doesNotThrow(() => parseWsdOpt(opt))
+            assert.strict.equal(n, 1)
+        })
+
+        it('fdTools 只讀自有屬性: Object.prototype 上之 fdTools(繼承)不被讀取', function() {
+            assert.strict.equal(Object.getOwnPropertyDescriptor(Object.prototype, 'fdTools'), undefined, '前提: Object.prototype 原本無 fdTools')
+            try {
+                //刻意於 Object.prototype 暫加同名鍵(模擬原型被污染), finally 刪除
+                Object.defineProperty(Object.prototype, 'fdTools', { value: 'x', configurable: true, writable: true }) // eslint-disable-line no-extend-native
+                assert.strict.doesNotThrow(() => parseWsdOpt({ systemName: '範例系統' }))
+            }
+            finally {
+                delete Object.prototype.fdTools
+            }
+        })
+
+        it('fdTools 經描述子取值: Proxy 之 get 陷阱不被諮詢(給了者仍被拒)', function() {
+            let gets = []
+            let px = new Proxy({ fdTools: 'x' }, {
+                get: (t, k, r) => {
+                    gets.push(k)
+                    return k === 'fdTools' ? undefined : Reflect.get(t, k, r)
+                },
+            })
+            assert.strict.throws(() => parseWsdOpt(px), isRemoved)
+            assert.strict.deepStrictEqual(gets, [])
+        })
+
+    })
+
+    //2026-12-02 sd795: opt 經 wsemi getOptReader 讀取——只讀其自有屬性(不讀繼承之鍵)、經描述子取值(Proxy 之 get 陷阱不被諮詢), 每鍵只取一次(V4、V11)
+    describe('only own properties of opt are read (V4, getOptReader)', function() {
+
+        it('Object.prototype 上之同名鍵(繼承)不被讀取: systemName、debug 皆視為未給', function() {
+            let had = Object.getOwnPropertyDescriptor(Object.prototype, 'systemName') !== undefined || Object.getOwnPropertyDescriptor(Object.prototype, 'debug') !== undefined
+            assert.strict.equal(had, false, '前提: Object.prototype 原本無 systemName、debug')
+            try {
+                //刻意於 Object.prototype 暫加同名鍵(模擬原型被污染), finally 刪除
+                Object.defineProperty(Object.prototype, 'systemName', { value: '繼承之系統', configurable: true, writable: true }) // eslint-disable-line no-extend-native
+                Object.defineProperty(Object.prototype, 'debug', { value: true, configurable: true, writable: true }) // eslint-disable-line no-extend-native
+                let r = parseWsdOpt({ packageNotes: 5 })
+                assert.strict.equal(r.systemName, '')
+                assert.strict.deepStrictEqual(warns, []) //繼承之 debug 不生效, 故 packageNotes 非預期亦不警告
+            }
+            finally {
+                delete Object.prototype.systemName
+                delete Object.prototype.debug
+            }
+        })
+
+        it('Proxy 之 get 陷阱不被諮詢(經描述子取自有屬性之值)', function() {
+            let gets = []
+            let px = new Proxy({ systemName: '範例系統', packageNotes: { semver: { body: 'B' } }, debug: true, funLog: () => {} }, {
+                get: (t, k, r) => {
+                    gets.push(k)
+                    return k === 'systemName' ? '由 get 陷阱給之值' : Reflect.get(t, k, r)
+                },
+            })
+            let r = parseWsdOpt(px)
+            assert.strict.equal(r.systemName, '範例系統')
+            assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['semver'])
+            assert.strict.deepStrictEqual(gets, [])
+        })
+
+        it('未宣告之鍵不被讀取: debug 開啟而列未宣告之鍵時只用 ownKeys, 不取描述子、不呼叫存取器', function() {
+            let n = 0
+            let descs = []
+            let target = { debug: true, systemName: '範例系統' }
+            Object.defineProperty(target, 'extra', {
+                enumerable: true,
+                get: () => {
+                    n++
+                    return 1
+                },
+            })
+            let px = new Proxy(target, {
+                getOwnPropertyDescriptor: (t, k) => {
+                    descs.push(k)
+                    return Reflect.getOwnPropertyDescriptor(t, k)
+                },
+            })
+            assert.strict.equal(parseWsdOpt(px).systemName, '範例系統')
+            assert.strict.deepStrictEqual(warns, ['[w-scan-dep WScanDep] unknown opt keys ignored (known: systemName, packageNotes, debug, funLog)'])
+            assert.strict.equal(n, 0)
+            assert.strict.ok(!descs.includes('extra'), '未宣告之鍵之描述子不被取')
+        })
+
+        it('debug 非 true 時不讀 funLog(存取器不被呼叫); debug 為 true 時只讀一次', function() {
+            let n = 0
+            let mk = (debug) => Object.defineProperty({ debug, systemName: 5 }, 'funLog', {
+                enumerable: true,
+                get: () => {
+                    n++
+                    return () => {}
+                },
+            })
+            for (let d of [undefined, false, 'true', 1]) parseWsdOpt(mk(d))
+            assert.strict.equal(n, 0)
+            parseWsdOpt(mk(true))
+            assert.strict.equal(n, 1)
+        })
+
+        it('不可列舉之自有屬性亦為給了(只看是否為自有屬性)', function() {
+            let opt = Object.defineProperty({}, 'systemName', { value: '範例系統', enumerable: false })
+            assert.strict.equal(parseWsdOpt(opt).systemName, '範例系統')
         })
 
     })
@@ -291,6 +417,22 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
             assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['y'])
         })
 
+        //K4、V11: 檢測當下所得之 entry 即使用之 entry(不於檢測後再讀一次而得到不同之值)
+        it('entry 之 body 只讀一次(檢測之值即使用之值)', function() {
+            let n = 0
+            let entry = Object.defineProperty({}, 'body', {
+                enumerable: true,
+                get: () => {
+                    n++
+                    return n === 1 ? 'B' : ''
+                },
+            })
+            let r = parseWsdOpt({ packageNotes: { semver: entry } })
+            assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['semver'])
+            assert.strict.equal(r.packageNotes.semver.body, 'B')
+            assert.strict.equal(n, 1)
+        })
+
         it('以 __proto__ 為鍵: 不污染原型, 結果物件之原型不被改', function() {
             let evil = JSON.parse('{"__proto__":{"body":"polluted"},"semver":{"body":"ok"}}')
             let r = parseWsdOpt({ packageNotes: evil })
@@ -339,18 +481,47 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
             assert.strict.deepStrictEqual(parseWsdOpt({ [SECRET]: 1 }).systemName, '') //debug 未開: 靜默
         })
 
-        it('已宣告之鍵(含 debug、funLog)與 fdTools 之外皆為合法, 不觸發未知鍵提示', function() {
+        it('只有已宣告之鍵(含 debug、funLog)時不觸發未知鍵提示', function() {
             parseWsdOpt({ debug: true, funLog: () => {}, systemName: 'S', packageNotes: {} })
             assert.strict.deepStrictEqual(warns, [])
         })
 
+        //2026-12-02 sd795: info 改為 getOptReader 之形式 { fn: tag, reason, key: 鍵名 }(本檔自行輸出之警告亦同此形式)
         it('有 funLog(函數)則交 funLog(msg, info), 不用 console.warn; funLog 拋錯不影響', function() {
             let got = []
-            parseWsdOpt({ debug: true, systemName: 5, funLog: (m, info) => got.push([m, info]) })
-            assert.strict.deepStrictEqual(got, [['[w-scan-dep WScanDep] invalid opt.systemName: must be a single-line non-blank string, using default (neutral wording)', { fn: 'WScanDep', reason: 'invalid', key: 'opt.systemName' }]])
+            parseWsdOpt({ debug: true, systemName: 5, packageNotes: { a: 'text', b: { heading: 'x\ny', body: 'B' } }, sysName: 1, funLog: (m, info) => got.push([m, info]) })
+            assert.strict.deepStrictEqual(got, [
+                ['[w-scan-dep WScanDep] invalid opt.systemName: must be a single-line non-blank string, using default (neutral wording)', { fn: 'w-scan-dep WScanDep', reason: 'invalid', key: 'systemName' }],
+                ['[w-scan-dep WScanDep] invalid opt.packageNotes entry: must be a plain object with a non-blank string body (heading optional), entry ignored', { fn: 'w-scan-dep WScanDep', reason: 'invalid', key: 'packageNotes' }],
+                ['[w-scan-dep WScanDep] invalid opt.packageNotes entry heading: must be a single-line non-blank string, using default heading', { fn: 'w-scan-dep WScanDep', reason: 'invalid', key: 'packageNotes' }],
+                ['[w-scan-dep WScanDep] unknown opt keys ignored (known: systemName, packageNotes, debug, funLog)', { fn: 'w-scan-dep WScanDep', reason: 'unknown', key: '*' }],
+            ])
             assert.strict.deepStrictEqual(warns, [])
             resetWarned()
             assert.strict.doesNotThrow(() => parseWsdOpt({ debug: true, systemName: 5, funLog: () => boom(SECRET) }))
+        })
+
+        //V11、K3: 讀取拋錯(存取器)之鍵視為未給、改用預設; debug 時警告該鍵(reason 為 unreadable), 訊息不含存取器之錯誤內容
+        it('讀取拋錯之 systemName、packageNotes、funLog: 取預設, debug 時各警告一次(reason unreadable)', function() {
+            let got = []
+            let opt = { debug: true, funLog: (m, info) => got.push([m, info]) }
+            for (let k of ['systemName', 'packageNotes']) Object.defineProperty(opt, k, { enumerable: true, get: () => boom(SECRET) })
+            let r = parseWsdOpt(opt)
+            assert.strict.equal(r.systemName, '')
+            assert.strict.deepStrictEqual({ ...r.packageNotes }, {})
+            assert.strict.deepStrictEqual(got, [
+                ['[w-scan-dep WScanDep] invalid opt.systemName: must be a single-line non-blank string, using default (neutral wording)', { fn: 'w-scan-dep WScanDep', reason: 'unreadable', key: 'systemName' }],
+                ['[w-scan-dep WScanDep] invalid opt.packageNotes: must be a plain object, using default notes only', { fn: 'w-scan-dep WScanDep', reason: 'unreadable', key: 'packageNotes' }],
+            ])
+            resetWarned()
+            let opt2 = { debug: true, systemName: 5 }
+            Object.defineProperty(opt2, 'funLog', { enumerable: true, get: () => boom(SECRET) })
+            parseWsdOpt(opt2)
+            assert.strict.deepStrictEqual(warns, [
+                '[w-scan-dep WScanDep] invalid opt.funLog: must be a function, using console.warn',
+                '[w-scan-dep WScanDep] invalid opt.systemName: must be a single-line non-blank string, using default (neutral wording)',
+            ])
+            for (let w of warns.concat(got.map((g) => g[0]))) assert.strict.ok(!w.includes(SECRET), w)
         })
 
         //funLog 為 async 函數(回傳 rejected promise)時, 其 rejection 一律忽略, 否則成為 unhandledRejection 而使呼叫端行程崩潰; 以短暫觀察窗斷言「沒有發生」(否定斷言)

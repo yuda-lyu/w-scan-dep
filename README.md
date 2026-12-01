@@ -92,8 +92,8 @@ let r = await wsd(fpIn, fdOut, {
 |---|---|---|---|
 | `systemName` | 字串(單行、非空白) | `''` | 報告內文中的系統名，前後空白去除後代入〈一、依賴套件掃描技術〉之兩處(下表)。未給或非預期時用中立說法，不提任何系統名 |
 | `packageNotes` | 物件：套件名 → `{ heading, body }` | `{}` | 套件說明。被 osv-scanner、grype 或 ex-sbom 任一標注之套件有對應說明時，附於 `result.md` 結尾。`body` 必給(markdown，非空白字串；缺或非預期則該筆忽略)；`heading` 選給(單行非空白字串)，未給時覆寫沿用該套件之預設標題、新增則為「【套件名 套件說明】」。與預設說明合併：套件名相同者**覆寫**該套件之預設說明(位置不變)，不同者**新增**於預設說明之後(新增者之先後依 JavaScript 物件之鍵序，整數形式之套件名會排在前面) |
-| `debug` | 布林 | `false` | `true` 時，上列選項(含 `funLog`)給了而非預期者另輸出警告(固定詞彙、不含傳入之值，同一原因每行程一次) |
-| `funLog` | 函數 `(msg, info)` | `null` | `debug` 為 `true` 時之警告出口；未給用 `console.warn` |
+| `debug` | 布林 | `false` | `true`(須恰為布林 `true`)時，上列選項(含 `funLog`)給了而非預期或讀取拋錯者另輸出警告(固定詞彙、不含傳入之值，同一選項或同一原因每行程一次) |
+| `funLog` | 函數 `(msg, info)` | `null` | `debug` 為 `true` 時之警告出口；未給用 `console.warn`。`info` 為 `{ fn: 'w-scan-dep WScanDep', reason, key }`：`reason` 為 `'invalid'`(值非預期)、`'unreadable'`(讀取拋錯)或 `'unknown'`(有未列於本表之鍵)，`key` 為選項名(如 `'systemName'`；說明項之警告為 `'packageNotes'`，未列之鍵為 `'*'`，不列出鍵名) |
 
 `systemName` 代入之位置(其餘文字不受影響)：
 
@@ -106,7 +106,7 @@ let r = await wsd(fpIn, fdOut, {
 
 預設之套件說明只含通用事實：`xlsx`(SheetJS 之現況與 osv-scanner 誤報之原因)、`vue`(Vue2 已知漏洞表：ReDoS、XSS via prototype pollution 之 CVSS、觸發條件與情境)。特定系統目前用哪個版本、何時升版等**現況與規劃不在預設內**，需要時由呼叫端以 `packageNotes` 提供。
 
-輸入檢測(依 dspec〈輸入參數之檢測機制〉)：`opt` 可省略(`undefined`、`null` 視為未給)；其各選項給了而非預期者(如 `systemName` 非字串或含換行、`packageNotes` 非一般物件、說明項缺 `body`)視為未給、改用預設，不報錯(`debug: true` 時警告)；未列於上表之鍵忽略。`opt` 不是一般物件(字串、陣列、`Date`、`Map`、class 實例等)，或給了已移除之 `opt.fdTools`，於任何下載與寫入前 reject。「一般物件」(`opt` 本身、`packageNotes` 與其各說明項)以 wsemi `isPlainObj` 判定：原型為 `Object.prototype` 或 `null`(含他 realm 之原生 `Object` 原型)；不讀 `Symbol.toStringTag`，故以該標籤偽稱他種類之一般物件、模組命名空間物件、`arguments` 物件皆為一般物件，原型為其他物件者(含原型為無原型之物件)則否。`result.json`、`待更新套件.md`、輸出檔名與 `result.md` 之章節結構皆不受這些選項影響。
+輸入檢測(依 dspec〈輸入參數之檢測機制〉)：`opt` 經 wsemi `getOptReader` 讀取，對任何 `opt` 皆不 reject。`opt` 可省略(`undefined`、`null` 視為未給)；`opt` 不是一般物件(字串、陣列、`Date`、`Map`、class 實例等)或不可讀(已撤銷之 Proxy)時亦視為未給、全取預設(上表各選項皆為報告用語與警告出口，無決定寫入目標或安全之選項，故不拒收)。只讀 `opt` 之自有屬性(不讀繼承之鍵；以 Proxy 傳入者經描述子取值，`get` 陷阱不被諮詢)，每個選項只取一次；其各選項給了而非預期或讀取拋錯者(如 `systemName` 非字串或含換行、`packageNotes` 非一般物件、說明項缺 `body`)視為未給、改用預設，不報錯(`debug: true` 時警告)；未列於上表之鍵不讀其值、忽略。唯已移除之 `opt.fdTools`：給了(非 `undefined`、`null`，或讀取拋錯)即於任何下載與寫入前 reject `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`(`opt` 為非一般物件時其鍵一概不讀，不拒)。「一般物件」(`opt` 本身、`packageNotes` 與其各說明項)以 wsemi 之單一判定(`opt` 本身由 `getOptReader`、其餘由 `isPlainObj`，判準相同)：原型為 `Object.prototype` 或 `null`(含他 realm 之原生 `Object` 原型)；不讀 `Symbol.toStringTag`，故以該標籤偽稱他種類之一般物件、模組命名空間物件、`arguments` 物件皆為一般物件，原型為其他物件者(含原型為無原型之物件)則否。`result.json`、`待更新套件.md`、輸出檔名與 `result.md` 之章節結構皆不受這些選項影響。
 
 ### 還原成升版前那份報告之措辭
 
@@ -157,6 +157,7 @@ let r = await wsd(fpIn, fdOut, opt)
   - `W_BIN_CACHE=<資料夾>`：快取改放 `<資料夾>/w-scan-dep/`(套件所在之 `node_modules` 唯讀時使用，多個專案可共用同一資料夾；原 `opt.fdTools` 由此取代)。
   - `W_BIN_MIRROR=<資料夾或 http(s) 網址>`：內網鏡像，先找鏡像再連 GitHub；結構為 `<鏡像>/w-scan-dep/<sha256>/<檔名>`。鏡像之檔同樣以清單校驗，不符即不用。
   - `W_BIN_OFFLINE=1`：不連網，只用快取與鏡像(清單用 npm 包內之基準清單)；缺檔時拋出 `E_OFFLINE_MISSING`，錯誤訊息只列缺哪些檔之檔名與準備方法(不帶 sha256 與路徑)，各缺檔之 sha256、大小與應放之位置(`cachePath` 為快取內之路徑、設了鏡像時 `mirrorPath` 為鏡像內之路徑)、來源網址在錯誤物件之 `err.missing[]`，讀取方式見下。
+- `wsd.ensureBins(opt)` 之 `opt`(選用)：須為一般物件(`undefined`、`null` 視為未給)，只取其自有屬性轉傳 wsemi 之 `fsEnsureBins`(`names`、`cacheDir`、`mirror`、`offline`、`fetch`、`onProgress` 等；安全或寫入目標相關之鍵給了而無效即 `E_ARG`)；非一般物件(陣列、字串、class 實例等)或不可讀(已撤銷之 Proxy)者 reject `invalid opt: must be a readable object`(`code` 為 `E_ARG`)，先於任何下載。`floatingManifestUrl`(會改變清單之信任錨)與 `pkgRoot` 不轉傳。
 - 離線缺檔時之放置位置：自 `err.missing[]` 讀取(每項有 `name`、`sha256`、`size`、`cachePath`、`mirrorPath`、`url`；自壓縮檔解出者另有 `member` 與 `archive`)，把該檔放到 `cachePath` 或 `mirrorPath` 即可：
 
 ```alias
@@ -208,6 +209,17 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 - **驗收「只下載一次」**：全綠不證明只下載一次(網速快時各自下載亦全綠)。清空 `bin-cache/` 並刪除舊事件檔(事件只附加不清空)後，設環境變數 `WSD_TEST_BINS_TRACE=<事件檔>` 再 `npm test`，以 `node test/tools/binsTrace.mjs <事件檔>` 判讀各工具之 `download` 事件須恰 1 次(離開碼 0 為通過)。
 
 ## Breaking changes
+
+### opt 改經 wsemi getOptReader 讀取;非一般物件之 opt 於 WScanDep 視為未給、於 ensureBins 拒收(2026-12-02)
+
+依 dspec〈輸入參數之檢測機制〉§4 V4(opt 本身之處置「丙」)：`WScanDep` 之 `opt` 各選項(`systemName`、`packageNotes`、`debug`、`funLog`)皆為一般之選項，給了而無效一律改用預設，故 `opt` 本身無效時亦同；`WScanDep.ensureBins(opt)` 轉傳之鍵含下游之嚴格鍵(`cacheDir`、`mirror`、`offline`、`fetch`、`names`)，故 `opt` 本身無效時拒收。
+
+- **`WScanDep` 之非一般物件之 `opt` 改為視為未給**：`opt` 為字串、數字、布林、陣列、`Date`、`Map`、函數、class 實例、包裝物件、原型為其他物件者(含原型為無原型之物件)、已撤銷之 Proxy、`getPrototypeOf` 陷阱拋錯之 Proxy 時，原 reject `invalid opt: must be a plain object`，改為全取預設(與未給 `opt` 時之 `result.md` 逐字相同)照常掃描；其上之屬性(如陣列上之 `systemName`、`fdTools`)不被讀取，`debug` 亦讀不到故不警告。`invalid opt: must be a plain object` 不再出現。
+- **`WScanDep.ensureBins(opt)` 拒收非一般物件或不可讀之 `opt`**：`opt` 給了(非 `undefined`、`null`)而為上列非一般物件、已撤銷之 Proxy、判型或列鍵或取描述子即拋錯之 Proxy 時，reject `invalid opt: must be a readable object`(`code` 為 `'E_ARG'`、`step` 為 `'argument'`)，先於任何下載與建立資料夾。原以解構展開 `opt` 後轉傳：class 實例、`Map`、陣列等之自有可列舉鍵會被採用(如 class 實例上之 `cacheDir`、`fetch`)，已撤銷之 Proxy 於呼叫時同步拋原生 `TypeError`；現只取一般物件(含原型為 `null` 者)之自有屬性轉傳，各鍵之檢測仍由 wsemi 之 `fsEnsureBins` 負責(給了而無效即 `E_ARG`)；`opt` 之鍵之存取器改由 `fsEnsureBins` 讀取一次(原於本入口展開時即呼叫)，拋錯者由其以 `E_ARG` 拒絕。`ensureBins` 改為 async 函數(拒收以 reject 回報，不同步拋出)。`floatingManifestUrl` 仍不轉傳(並不再讀取其值，其存取器不被呼叫)，`pkgRoot` 仍固定為本套件根(呼叫端之值不轉傳亦不讀取)。
+- **已移除之 `opt.fdTools` 之處置不變**：給了(非 `undefined`、`null`，或讀取拋錯)仍於任何下載與寫入前 reject `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`(dspec V6)；改為經 `getOptReader` 讀取(只讀自有屬性、一次)，故 `opt` 為非一般物件時其上之 `fdTools` 與其他鍵同樣不被讀取、不拒。`debug: true` 時 `fdTools` 為 `undefined`／`null` 者不被當成未列之鍵提示。
+- **只讀自有屬性、經描述子取值**：`opt` 之選項只取自有屬性(含不可列舉者)，不再讀到繼承之鍵(如被加在 `Object.prototype` 上之同名鍵)；以 Proxy 傳入者改經 `getOwnPropertyDescriptor` 陷阱取值，`get` 陷阱不被諮詢(兩者給值不同時，結果可能與先前不同)。說明項(`packageNotes` 之各項)之讀法不變。
+- **`debug: true` 之警告**：訊息文字不變；新增「讀取拋錯」亦警告(`systemName`、`packageNotes`、`funLog` 之存取器拋錯時，原靜默改用預設)；`funLog` 收到之 `info` 改為 `{ fn: 'w-scan-dep WScanDep', reason, key }`(原 `{ fn: 'WScanDep', reason, key: 'opt.<選項>' }`，未列之鍵原為 `key: 'opt'`，現為 `'*'`)，`reason` 新增 `'unreadable'`；去重改為同一選項(`systemName`、`packageNotes`)或同一原因(其餘)每行程一次，`systemName` 與 `packageNotes` 之去重表與 wsemi 共用(上限 256 筆)；未列之鍵改以自有之字串鍵名判定(含不可列舉者)。
+- 相依：`wsemi` `^1.9.93`(所用之 `getOptReader` 之 `rd.opt`、`rd.status` 與「只讀自有屬性」自 1.9.91 起)。
 
 ### 一般物件之判定改用 wsemi isPlainObj(2026-12-01)
 
