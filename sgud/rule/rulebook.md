@@ -18,6 +18,7 @@
 | R-SCAN-SCOPE-01 | 掃描範圍只算 dependencies:隔離安裝 `npm install --omit=dev`、`result.json` 之 `scope`、`result.md`／`待更新套件.md` 之範圍說明、`updateList` 只剩正式相依樹、範圍不受呼叫端 npm 設定影響〔子行程環境移除抵消 `--omit=dev` 者＋安裝後驗證,有 dev 套件即拋錯〕(Gitea #27,使用者裁定,2026-10-30 run01、run02) | 本檔 |
 | R-PW-ONLY-01 | Chromium 系瀏覽器之啟動一律經自有套件 `w-playwright`(對應其帳本 R-PW-ONLY 與 R-PW-WIRING):`src`、`test`、`toolg` 無 `playwright`／`playwright-core` 之直接匯入,`package.json` 不宣告之;唯一啟動點 `src/exsbom.mjs` 有接線測試(排程第 442 項,2026-11-13 任務 20261113103344 pm-sd) | 本檔 |
 | R-PATHIN-01 | 「路徑是否位於某資料夾內」一律用 wsemi `isPathInside`,不自寫分段或字串前綴比對;基準夾本身亦算在內者另加同一路徑判定(排程第 737 項) | 本檔 |
+| R-PLAINOBJ-01 | 「是否為一般物件」(dspec 表 O1、§4 V4)一律用 wsemi `isPlainObj`,不自寫判型(排程第 789 項,2026-12-01) | 本檔 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
 
@@ -387,8 +388,8 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 1. **預設文字中立**:`src/`(含 `config.mjs` 之 `PACKAGE_NOTES`、`report.mjs` 之固定句、註解與 JSDoc)、`README.md`、`test/`、`sgud/` 不得出現特定使用端系統/專案/計畫之名稱,也不得寫使用端之現況與規劃(目前使用之版本、升版規劃).預設套件說明只留通用事實(漏洞名稱、CVSS、觸發條件、情境、套件本身之現況).測試需要系統名時一律用中立假名「範例系統」,README 範例用「某系統」.
 2. **`opt.systemName`**(S1 單行非空白字串;前後空白去除後使用;含換行或其他控制字元〔tab 除外〕、非字串、包裝物件、空白者視為未給):代入 `result.md`〈一、依賴套件掃描技術〉兩處——首句「進行{名}之依賴套件掃描」(`src/report.mjs:60`)與第 1 點「使用 syft 掃描{名}安裝依賴」(`:63`);未給時用中立說法「進行依賴套件掃描」「使用 syft 掃描已安裝之依賴」.
-3. **`opt.packageNotes`**(O1 一般物件:套件名 → `{ heading?, body }`):與預設說明合併(`mergePackageNotes`,`src/scanOpt.mjs:112`)——套件名相同者覆寫(位置不變),不同者新增於預設說明之後;`body` 必給且為非空白字串(否則該筆忽略),`heading` 選給且為單行非空白字串(否則覆寫沿用預設標題、新增用「【套件名 套件說明】」);原樣輸出、不跳脫;不改動預設說明與呼叫端之物件;以 `__proto__`、`constructor` 為鍵不污染原型(結果物件原型為 null).被 osv-scanner、grype 或 ex-sbom 任一標注之套件才顯示(`src/report.mjs:149`).
-4. **輸入檢測集中於 `parseWsdOpt`**(`src/scanOpt.mjs:147`),為 `WScanDep` 第一句(`src/WScanDep.mjs:159`,先於任何下載、讀 npm 設定與寫入;`WScanDep` 為 async,故為 reject):`opt` 為 `undefined`／`null` 視為未給;其他非一般物件(判定:`Object.prototype.toString` 為 `[object Object]` 且原型為 null 或原型之原型為 null,跨 realm 有效;陣列、`Date`、`Map`、class 實例、函數、包裝物件、模組命名空間、已撤銷之 Proxy 皆否)拋 `invalid opt: must be a plain object`;`opt.fdTools`(已移除之鍵)給了或取值拋錯拋 `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`;其餘鍵給了而非預期者視為未給、改用預設,不報錯;未宣告之鍵忽略;每鍵只讀一次(取值拋錯視為無效);不改寫 `opt`.
+3. **`opt.packageNotes`**(O1 一般物件:套件名 → `{ heading?, body }`):與預設說明合併(`mergePackageNotes`,`src/scanOpt.mjs:103`)——套件名相同者覆寫(位置不變),不同者新增於預設說明之後;`body` 必給且為非空白字串(否則該筆忽略),`heading` 選給且為單行非空白字串(否則覆寫沿用預設標題、新增用「【套件名 套件說明】」);原樣輸出、不跳脫;不改動預設說明與呼叫端之物件;以 `__proto__`、`constructor` 為鍵不污染原型(結果物件原型為 null).被 osv-scanner、grype 或 ex-sbom 任一標注之套件才顯示(`src/report.mjs:149`).
+4. **輸入檢測集中於 `parseWsdOpt`**(`src/scanOpt.mjs:138`),為 `WScanDep` 第一句(`src/WScanDep.mjs:159`,先於任何下載、讀 npm 設定與寫入;`WScanDep` 為 async,故為 reject):`opt` 為 `undefined`／`null` 視為未給;其他非一般物件(判定:wsemi `isPlainObj`,見 R-PLAINOBJ-01——原型為 `Object.prototype` 或 `null`,含他 realm 之原生 `Object` 原型;不讀 `Symbol.toStringTag`;陣列、`Date`、`Map`、class 實例、函數、包裝物件、原型為其他物件者〔含原型為無原型之物件〕、已撤銷之 Proxy 皆否;模組命名空間、`arguments`、以 `Symbol.toStringTag` 偽稱他種類之一般物件皆是〔2026-12-01 起〕)拋 `invalid opt: must be a plain object`;`opt.fdTools`(已移除之鍵)給了或取值拋錯拋 `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`;其餘鍵給了而非預期者視為未給、改用預設,不報錯;未宣告之鍵忽略;每鍵只讀一次(取值拋錯視為無效);不改寫 `opt`.
 5. **`opt.debug === true`**(其他值視為 false)時,非預期之選項另警告:固定詞彙、不含傳入之值與鍵名、同一原因每行程一次(`resetWarned()` 供測試重設);出口為 `opt.funLog(msg, info)`(函數;拋錯與回傳 rejected promise 皆吞掉),否則 `console.warn`;`funLog` 非函數時以 `console.warn` 警告該鍵.
 6. **等價**:給與原本等價之 `systemName` 與 `packageNotes.vue` 時,`result.md` 逐字等於修前產出(golden 取自修前 HEAD 之 `buildReport` 以同一夾具之產出,系統名代換為「範例系統」).`result.json`、`待更新套件.md`、輸出檔名與報告章節結構不受影響.
 7. **不用 `opt` 傳入時限或掃描範圍**:時限仍只經環境變數(R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01),掃描範圍無開關(R-SCAN-SCOPE-01).
@@ -401,7 +402,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | Grep `systemName\|packageNotes` 於 `src/` | `scanOpt.mjs`(檢測與合併)、`report.mjs`(代入)、`WScanDep.mjs`(傳遞與 JSDoc) | 已套 |
 | Grep `PACKAGE_NOTES` 於 `src/` | 定義 `config.mjs:41`;使用 `report.mjs` 一處(經 `mergePackageNotes`) | 已套(預設說明不被直接改動) |
 | `node node_modules/mocha/bin/mocha.js --no-parallel test/unit-reportOpt.test.mjs`,其中「未給選項…不含任何『系統』字樣」「…差異恰為…」二案 | 預設報告與預設說明不含「系統」二字,且與修前產出之差異恰為白名單 4 行 | 已套(全文釘住,新增任何特定系統用語都會失敗) |
-| Grep `parseWsdOpt(` 於 `src/` | 定義 `scanOpt.mjs:147`;使用 `WScanDep.mjs:159` 一處,在任何下載與寫入之前 | 已套 |
+| Grep `parseWsdOpt(` 於 `src/` | 定義 `scanOpt.mjs:138`;使用 `WScanDep.mjs:159` 一處,在任何下載與寫入之前 | 已套 |
 | 守門(主控私有名單掃描整個 repo) | 無命中 | 由主控發布前掃描;本庫自檢只能以上列「系統」字樣測試與 Grep 殘留 |
 
 ### 對應測試
@@ -412,7 +413,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | systemName(規則 2) | 同檔〈systemName〉 | 代入兩處且其餘不變;去前後空白;截圖失敗亦代入;16 種非預期值(含換行、U+2028、NUL、DEL、包裝物件)視為未給 |
 | packageNotes(規則 3) | 同檔〈packageNotes〉 | 新增(順序在預設之後)、未標注者不顯示、heading 預設、覆寫(位置不變)、只給 body 沿用預設標題、非預期 heading/entry/packageNotes 之退回預設、`Object.create(null)`、getter 拋錯、`__proto__`、預設與傳入物件不被改動(凍結物件)、原樣輸出 |
 | 等價(規則 6) | 同檔〈equivalent to the current report〉、`test/unit-readmeRestore.test.mjs`、golden `test/fixtures/report-restored-{ok,ng}.golden.md`、夾具 `test/tools/reportFixture.mjs` | 截圖成功與失敗兩種報告逐字等於修前產出;README 之還原範例(`restore-example` 標記間)取出後代換為中立假名,通過檢測且產出同一份 golden |
-| opt 檢測(規則 4、5) | `test/unit-scanOpt.test.mjs` | opt 本身(4 種視為未給、15 種無效含模組命名空間與 `Symbol.toStringTag` 偽裝)、`fdTools`(7 種值與取值拋錯)、各鍵正規化、getter/Proxy 拋錯、每鍵只讀一次、跨 realm 物件、不改寫(凍結)、`__proto__`、debug 警告(固定詞彙、不含值與鍵名、去重、funLog 路徑、async funLog 不成為 unhandledRejection) |
+| opt 檢測(規則 4、5) | `test/unit-scanOpt.test.mjs` | opt 本身(4 種視為未給、15 種無效含原型為無原型之物件與 `getPrototypeOf` 陷阱拋錯之 Proxy;2026-12-01 起模組命名空間與 `Symbol.toStringTag` 偽裝改為有效,見 R-PLAINOBJ-01〈對應測試〉)、`fdTools`(7 種值與取值拋錯)、各鍵正規化、getter/Proxy 拋錯、每鍵只讀一次、跨 realm 物件、不改寫(凍結)、`__proto__`、debug 警告(固定詞彙、不含值與鍵名、去重、funLog 路徑、async funLog 不成為 unhandledRejection) |
 | WScanDep 層(規則 4、6) | `test/api-wsdEntry.test.mjs`「should reject opt.fdTools…」「should write neutral wording…」、`test/WScanDep.test.mjs`「opt.fdTools 已移除…」 | 無效 `opt` 於任何下載與寫入前 reject(`calls`、`cfgCalls`、`netCalls` 為空,`fdOut` 不被建立);未給、`{}`、`null` 之 `result.md` 逐字相同且中立;給了則代入並附自訂說明;`result.json`(除輸出路徑)與 `待更新套件.md` 不變 |
 
 ### 變異(2026-11-06 sd330;腳本 `tmp/sd330/mut.mjs`〔已清理〕)
@@ -510,3 +511,46 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 ### 已知限制
 
 - 只比對路徑字串(同 wsemi `isPathInside`):不解析符號連結、junction、8.3 短名與 UNC 回送別名;工具快取經此類別名指向上列資料夾內者不被拒.
+
+## R-PLAINOBJ-01 是否為一般物件:用 wsemi,不自寫
+
+排程第 789 項(2026-12-01,任務 sd789);依 dspec〈輸入參數之檢測機制〉表 O1「原型為 `Object.prototype` 或 `null`」、§4 V4「不讀 `Symbol.toStringTag`」,wsemi `isPlainObj` 為其單一判定.原則 14:改用後刪除自寫版,不留相容.
+
+### 規則(程式碼須長成什麼樣)
+
+1. 「是否為一般物件」一律用 wsemi `isPlainObj(v)`(自原始碼 `wsemi/src/isPlainObj.mjs` 匯入;須 `wsemi` ≥ 1.9.91);`src/`、`toolg/` 不另寫以 `Object.prototype.toString`、`Object.getPrototypeOf` 判型之函數.
+2. 判定結果:原型為 `Object.prototype` 或 `null`(含他 realm 之原生 `Object` 原型)為是;不讀 `Symbol.toStringTag`、不呼叫存取器、對任何輸入不拋錯(判型拋錯者為否).故以 `Symbol.toStringTag` 偽稱他種類之一般物件(含讀取該標籤即拋錯者)、模組命名空間物件、`arguments` 物件、原型被改為 `Object.prototype` 或 `null` 之內建物件(陣列、`Date`、`Error`、`RegExp`、包裝物件)為是,原型為其他物件者(含原型為無原型之物件、`class extends null` 之實例、他 realm 中 `Object.prototype.constructor` 被刪改後之物件)為否.與修前自寫版(`Object.prototype.toString` 為 `[object Object]` 且原型或原型之原型為 null)之差異逐項見 README〈Breaking changes〉2026-12-01 節(皆以 `tmp/sd789/probe.mjs`〔已清理〕對新舊 `parseWsdOpt` 實跑核對).
+3. 本規則只換判定;判定為否之後之處置依各呼叫處既有規則(`opt` 本身仍 reject `invalid opt: must be a plain object`——V4 丙之「改回視為未給」另案;`packageNotes` 與 entry 視為未給,R-REPORT-TEXT-01 規則 3~5).
+
+### 盤點指令與站點全集
+
+| 盤點指令(可重跑) | 預期 |
+| --- | --- |
+| Grep `isPlainObj\(` 於 `src/`、`toolg/` | 下表「已套」三站點 |
+| Grep `getPrototypeOf\|\[object Object\]\|toString\.call\|isPlainObject` 於 `src/`、`toolg/` | 無 |
+| Grep `typeof [a-zA-Z_.]+ [!=]== 'object'` 於 `src/`、`toolg/` | 只有下表「刻意不套」類 |
+
+| 站點 | 判準 |
+| --- | --- |
+| `src/scanOpt.mjs:142` `parseWsdOpt`(`opt` 本身) | 已套 |
+| `src/scanOpt.mjs:77` `normNotes`(`opt.packageNotes`) | 已套 |
+| `src/scanOpt.mjs:62` `normEntry`(`packageNotes` 之各 entry) | 已套 |
+| `src/npmRegistry.mjs:94`(`npm config list --json` 之 `JSON.parse` 結果是否為物件) | 刻意不套(`JSON.parse` 只產出一般物件或陣列,現寫法與 `isPlainObj` 等價;非 opt 判定,盤查表未列) |
+| `src/updatelist.mjs:61`(`npm ls --json` 之 `JSON.parse` 結果) | 刻意不套(同上;只判是否取得物件) |
+| `test/` 內之輔助判斷(`api-wsdEntry.test.mjs:132,137`、`unit-readmeRestore.test.mjs:21`、`test/tools/binsTrace.mjs:28`) | 刻意不套(測試輔助,非產品判定) |
+
+### 對應測試
+
+| 項目 | 測試檔 | 說明 |
+| --- | --- | --- |
+| 三站點之判定 | `test/unit-scanOpt.test.mjs`〈一般物件之判定(wsemi isPlainObj; V4、表 O1)〉與〈opt itself (V4)〉 | `opt` 本身:`Symbol.toStringTag` 偽裝、模組命名空間(另斷言夾具不匯出 opt 之鍵名)、`arguments` 有效;包裝一般物件之 Proxy 有效且 `get` 陷阱未收到 `Symbol.toStringTag`;原型為無原型之物件、`getPrototypeOf` 陷阱拋錯之 Proxy 無效.`packageNotes`:`Symbol.toStringTag` 偽裝有效、帶 entry 鍵之 class 實例／`Map`／函數視為未給、原型為無原型之物件視為未給並警告.entry:`Symbol.toStringTag` 偽裝有效、帶 `body` 之 class 實例／陣列／函數／`Map`／`Date` 忽略、原型為無原型之物件忽略並警告.各站點各有只有它抓得到之案(含「拿掉判定」時可觀察之帶鍵非一般物件) |
+
+執行:`npx mocha --no-parallel "test/unit-scanOpt.test.mjs" --timeout 60000`.
+
+變異(2026-12-01 sd789;鏡像根 `tmp/sd789/mut/<id>/`,已清理):修前之 `src/scanOpt.mjs` 跑新測試 70 通過/10 失敗;修後 80/0;逐站點改回自寫判型(M1 opt 本身 6 紅、M2 packageNotes 2 紅、M3 entry 2 紅)、逐站點拿掉判定(M4 15 紅、M5 3 紅、M6 1 紅)皆被抓到.
+
+### 已知限制
+
+- `isPlainObj` 對「無原型且自有 `constructor` 為原生 `Object` 之物件」作原型者亦判為是(wsemi 以此辨識他 realm 之 `Object.prototype`,刻意建立者無從區分),見 wsemi `isPlainObj` 之 JSDoc;反方向:他 realm 中刪除或改寫 `Object.prototype.constructor` 後建立之物件判為否.
+- 原型被改為 `Object.prototype` 或 `null` 之陣列等內建物件判為是(只看原型);dspec 表 O1 之無效例列「陣列」而定義只看原型,此類輸入之歸屬由規格端裁示(已記入 `sgud/feedback/feedback.md`),本庫隨 wsemi 之單一判定,不自行加判.
+- `opt` 之各鍵仍以 `o[k]` 讀取(`readOnce`、`fdTools`),會讀到繼承之屬性;V4「只讀自有屬性」與 V4 丙之「非一般物件之 `opt` 視為未給」同屬另案(改用 wsemi `getOptReader` 時一併處理),本規則未動.

@@ -106,7 +106,7 @@ let r = await wsd(fpIn, fdOut, {
 
 預設之套件說明只含通用事實：`xlsx`(SheetJS 之現況與 osv-scanner 誤報之原因)、`vue`(Vue2 已知漏洞表：ReDoS、XSS via prototype pollution 之 CVSS、觸發條件與情境)。特定系統目前用哪個版本、何時升版等**現況與規劃不在預設內**，需要時由呼叫端以 `packageNotes` 提供。
 
-輸入檢測(依 dspec〈輸入參數之檢測機制〉)：`opt` 可省略(`undefined`、`null` 視為未給)；其各選項給了而非預期者(如 `systemName` 非字串或含換行、`packageNotes` 非一般物件、說明項缺 `body`)視為未給、改用預設，不報錯(`debug: true` 時警告)；未列於上表之鍵忽略。`opt` 不是一般物件(字串、陣列、`Date`、`Map`、class 實例等)，或給了已移除之 `opt.fdTools`，於任何下載與寫入前 reject。`result.json`、`待更新套件.md`、輸出檔名與 `result.md` 之章節結構皆不受這些選項影響。
+輸入檢測(依 dspec〈輸入參數之檢測機制〉)：`opt` 可省略(`undefined`、`null` 視為未給)；其各選項給了而非預期者(如 `systemName` 非字串或含換行、`packageNotes` 非一般物件、說明項缺 `body`)視為未給、改用預設，不報錯(`debug: true` 時警告)；未列於上表之鍵忽略。`opt` 不是一般物件(字串、陣列、`Date`、`Map`、class 實例等)，或給了已移除之 `opt.fdTools`，於任何下載與寫入前 reject。「一般物件」(`opt` 本身、`packageNotes` 與其各說明項)以 wsemi `isPlainObj` 判定：原型為 `Object.prototype` 或 `null`(含他 realm 之原生 `Object` 原型)；不讀 `Symbol.toStringTag`，故以該標籤偽稱他種類之一般物件、模組命名空間物件、`arguments` 物件皆為一般物件，原型為其他物件者(含原型為無原型之物件)則否。`result.json`、`待更新套件.md`、輸出檔名與 `result.md` 之章節結構皆不受這些選項影響。
 
 ### 還原成升版前那份報告之措辭
 
@@ -208,6 +208,14 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 - **驗收「只下載一次」**：全綠不證明只下載一次(網速快時各自下載亦全綠)。清空 `bin-cache/` 並刪除舊事件檔(事件只附加不清空)後，設環境變數 `WSD_TEST_BINS_TRACE=<事件檔>` 再 `npm test`，以 `node test/tools/binsTrace.mjs <事件檔>` 判讀各工具之 `download` 事件須恰 1 次(離開碼 0 為通過)。
 
 ## Breaking changes
+
+### 一般物件之判定改用 wsemi isPlainObj(2026-12-01)
+
+- `opt` 本身、`opt.packageNotes` 與其各說明項之「是否為一般物件」改由 wsemi `isPlainObj` 判定(相依 `wsemi` 升為 `^1.9.91`)，只看原型、不讀 `Symbol.toStringTag`。訊息之文字不變(`invalid opt: must be a plain object`，及 `debug: true` 時之兩則警告)，個別輸入得到之訊息可能改變(見下)。
+- **判定結果改變之輸入**(其餘不變；`undefined`、`null`、`{}`、`Object.create(null)`、他 realm 之一般物件照舊有效，字串、原型未被改動之陣列、`Date`、`Map`、class 實例、函數、已撤銷之 Proxy、`getPrototypeOf` 陷阱拋錯之 Proxy 照舊無效)：
+  - 改為有效：以 `Symbol.toStringTag` 偽稱他種類之一般物件(含讀取該標籤即拋錯者)、模組命名空間物件(`import * as ns`)、`arguments` 物件，以及原型被改為 `Object.prototype` 或 `null` 之內建物件(如 `Object.setPrototypeOf([], null)`、原型被改之 `Date`、`Error`、`RegExp`、包裝物件)——作為 `opt` 不再 reject，作為 `packageNotes` 或說明項不再忽略(陣列之索引鍵 `0`、`1`… 會被當成套件名)。
+  - 改為無效：原型為無原型之物件者(如 `Object.create(Object.create(null))`、`class extends null` 之實例)，以及他 realm 中刪除或改寫了 `Object.prototype.constructor` 後建立之物件——作為 `opt` 改為 reject，作為 `packageNotes` 或說明項改為忽略(`debug: true` 時警告)。
+- 判定只取原型，不再經 `Object.prototype.toString` 讀取 `opt` 之 `Symbol.toStringTag`(以 Proxy 傳入者，其 `get` 陷阱不再收到該鍵)。因此 `get` 陷阱一律拋錯之 Proxy 作為 `opt` 時，判型通過，改在讀取 `opt.fdTools` 時 reject `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`(原為 `invalid opt: must be a plain object`)；作為 `packageNotes` 時，`debug: true` 之警告由 packageNotes 改為 entry(有自有鍵時)或不警告(無自有鍵時)。
 
 ### 截圖用瀏覽器改經 w-playwright 啟動(2026-11-13)
 

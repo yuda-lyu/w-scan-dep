@@ -7,6 +7,10 @@
 //   opt.debug        true 時,非預期之選項另輸出警告(固定詞彙,不含傳入之值)
 //   opt.funLog       警告出口(函數);未給則 console.warn
 // 本檔不由 WScanDep.mjs 以外匯出(WScanDep.mjs 僅 default 匯出)。
+// 一般物件(opt 本身、opt.packageNotes 與其各 entry)一律以 wsemi isPlainObj 判定(dspec 表 O1、§4 V4 之單一判定;2026-12-01 起取代自寫版):
+// 原型為 Object.prototype 或 null(含他 realm 之原生 Object 原型),不讀 Symbol.toStringTag、不呼叫存取器,判型拋錯(已撤銷之 Proxy)為否。
+
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 
 const FN = 'WScanDep'
 const KNOWN_KEYS = ['systemName', 'packageNotes', 'debug', 'funLog']
@@ -26,19 +30,6 @@ const warned = new Set()
 
 export function resetWarned() {
     warned.clear()
-}
-
-// 一般物件:原型為 null,或原型之原型為 null(Object.prototype 在他 realm 亦然);陣列、Date、Map、class 實例、函數、已撤銷之 Proxy 皆非
-function isPlainObject(v) {
-    try {
-        if (v === null || typeof v !== 'object') return false
-        if (Object.prototype.toString.call(v) !== '[object Object]') return false
-        const p = Object.getPrototypeOf(v)
-        return p === null || Object.getPrototypeOf(p) === null
-    }
-    catch {
-        return false
-    }
 }
 
 // 讀取一次,拋錯(存取器、Proxy)視為未給
@@ -68,7 +59,7 @@ export function resolveSystemName(v) {
 
 // 整理一筆套件說明:body 為非空白字串才有效;heading 非預期則不帶(由呼叫端用預設 heading)。回 { entry, badHeading } 或 null
 function normEntry(raw) {
-    if (!isPlainObject(raw)) return null
+    if (!isPlainObj(raw)) return null
     const body = readOnce(raw, 'body')
     if (typeof body !== 'string' || body.trim() === '') return null
     const heading = readOnce(raw, 'heading')
@@ -83,7 +74,7 @@ function normNotes(custom) {
     const out = Object.create(null)
     const r = { notes: out, badEntry: false, badHeading: false, bad: false }
     if (custom === undefined || custom === null) return r
-    if (!isPlainObject(custom)) {
+    if (!isPlainObj(custom)) {
         r.bad = true
         return r
     }
@@ -148,7 +139,7 @@ export function parseWsdOpt(opt) {
     if (opt === undefined || opt === null) {
         return { systemName: '', packageNotes: Object.create(null) }
     }
-    if (!isPlainObject(opt)) {
+    if (!isPlainObj(opt)) {
         throw new Error('invalid opt: must be a plain object')
     }
 

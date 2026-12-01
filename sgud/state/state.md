@@ -2,7 +2,7 @@
 
 本檔記載當前已開發功能之最新狀態:各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況,不寫過程(過程見 `sgud/exp/experience.md`).規則帳本為藍圖(`sgud/rule/rulebook.md`),兩者比對即知尚未做到者.
 
-套件:`w-scan-dep`(`package.json` version 未動,現為 1.0.47;Gitea #24〔run01~03〕與 Gitea #27〔任務 20261030151214 run01,掃描範圍限定 dependencies〕之修正已發布於較早版本).相依 `wsemi` ^1.9.76(2026-11-25 排程第 632 項起 ^1.9.75 測試端跨程序鎖,第 633 項起 ^1.9.76 測試端時限取自 `fsEnsureBinsBudget`,見下列〈測試取得外部執行檔〉列)、`w-playwright` ^1.0.4(2026-11-13 起取代 `playwright`,見下列〈截圖用瀏覽器〉列).
+套件:`w-scan-dep`(`package.json` version 未動,現為 1.0.61;Gitea #24〔run01~03〕與 Gitea #27〔任務 20261030151214 run01,掃描範圍限定 dependencies〕之修正已發布於較早版本).相依 `wsemi` ^1.9.91(2026-12-01 排程第 789 項起;一般物件判定改用其 `isPlainObj`,見下列〈一般物件之判定〉列;更早:第 632 項 ^1.9.75 測試端跨程序鎖、第 633 項 ^1.9.76 測試端時限取自 `fsEnsureBinsBudget`)、`w-playwright` ^1.0.8(2026-11-13 起取代 `playwright`,見下列〈截圖用瀏覽器〉列).
 
 ## 功能現況
 
@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | 依賴掃描主流程 `WScanDep(fpIn, fdOut, opt)`:npm install → syft/grype/osv-scanner → ex-sbom 截圖 → `result.json`/`result.md`/`待更新套件.md` | 完成;第三參數 `opt` 只含報告用語(`systemName`、`packageNotes`、`debug`、`funLog`,見下列〈報告用語〉列);`opt.fdTools` 已於 2026-10-29 移除(給了即 reject);`opt` 非一般物件亦 reject | §2 前置條件、R-BIN-ENSURE-01 規則 5、7、R-REPORT-TEXT-01 | `test/WScanDep.test.mjs`(完整掃描,需連網、首次啟動新快取路徑之 ex-sbom 會觸發防火牆詢問)、`test/api-wsdEntry.test.mjs` |
 | 報告用語由呼叫端傳入(`src/scanOpt.mjs`;`report.mjs` 之 `buildReport` 新增選用參數 `systemName`、`packageNotes`;README〈報告用語〉與〈Breaking changes〉、`WScanDep` 之 JSDoc) | 完成(2026-11-06,排程第 330 項,使用者裁定公開 repo 不得含使用端之專案名、計畫名與業主字樣):預設文字與預設 vue 說明中立(「進行依賴套件掃描」「使用 syft 掃描已安裝之依賴」;vue 說明只留通用事實);`systemName` 代入兩處;`packageNotes` 新增或覆寫套件說明;給與原本等價之選項時報告逐字等於修前產出;`result.json`、`待更新套件.md`、檔名、章節結構不變 | R-REPORT-TEXT-01 | `test/unit-reportOpt.test.mjs`、`test/unit-scanOpt.test.mjs`、`test/unit-readmeRestore.test.mjs`、`test/api-wsdEntry.test.mjs`(2 案)、`test/WScanDep.test.mjs`(1 案)、golden `test/fixtures/report-restored-{ok,ng}.golden.md`、夾具 `test/tools/reportFixture.mjs` |
+| 一般物件之判定改用 wsemi `isPlainObj`(`src/scanOpt.mjs` 三站點:`opt` 本身 `:142`、`packageNotes` `:77`、entry `:62`;自寫 `isPlainObject` 已刪除;README〈報告用語〉輸入檢測段與〈Breaking changes〉) | 完成(2026-12-01,排程第 789 項,任務 sd789):判定改為只看原型、不讀 `Symbol.toStringTag`——模組命名空間、`arguments`、`Symbol.toStringTag` 偽裝改為有效,原型為無原型之物件改為無效;訊息不變;`opt` 非一般物件仍 reject(V4 丙之「改回視為未給」另案,未做) | R-PLAINOBJ-01、R-REPORT-TEXT-01 規則 4 | `test/unit-scanOpt.test.mjs`〈一般物件之判定〉9 案與〈opt itself〉無效表 |
 | 掃描工具取得 `src/ensureBins.mjs`(`WScanDep.ensureBins` 靜態屬性) | 完成:wsemi `fsEnsureBins` 主幹模式;快取 `<套件根>/bin-cache/`,`W_BIN_CACHE`/`W_BIN_MIRROR`/`W_BIN_OFFLINE`;離線缺檔(`E_OFFLINE_MISSING`)之訊息只列檔名與準備方法,sha256、大小、`cachePath`／`mirrorPath` 在 `err.missing[]`(wsemi 1.9.64 起,2026-11-18 測試與 README〈外部執行檔〉已跟進,套件端無包裝) | R-BIN-ENSURE-01 | `test/api-ensureBins.test.mjs`(T3~T8)、`test/api-wsdEntry.test.mjs` |
 | 清單 `bin/manifest.json`(floating,4 項) | 完成:syft v1.55.0、grype v0.121.0、osv-scanner v2.7.0、ex-sbom v0.2.0(2026-10-29 由 `toolg/genBinManifest.mjs` 產生,廠商 checksums 與 GitHub API digest 核對) | R-BIN-ENSURE-01 規則 2 | `test/unit-binManifest.test.mjs`(T1、T2、schema) |
 | 更新工具 `toolg/genBinManifest.mjs` | 完成:查最新版、下載資產與 checksums、核對、寫清單;`--dry-run`、`--only`、`--tag` | R-BIN-ENSURE-01 | `test/unit-genBinManifest.test.mjs` |
@@ -30,6 +31,7 @@
 
 ## 已知缺口與待辦
 
+- **待辦(另案)V4 丙**:dspec〈輸入參數之檢測機制〉§4 V4(使用者 2026-11-30 裁示丙)要求無嚴格鍵之函數對非一般物件之 `opt` 改回「視為未給、全取預設」;本套件 `parseWsdOpt` 仍 reject `invalid opt: must be a plain object`(盤查表 `rd.opt` 列「評估」,第 789 項明示本輪不改).另案時須同時判斷已移除之鍵 `opt.fdTools` 之處置(V6 給了即無效);另 `opt` 各鍵仍以 `o[k]` 讀取(`readOnce`、`fdTools`),會讀到繼承之屬性(V4 只讀自有屬性),宜於改用 wsemi `getOptReader` 時一併處理(R-PLAINOBJ-01〈已知限制〉).
 - **`dist/`、`docs/dist/` 仍為遷移前之舊產物**(2026-11-13):`dist/w-scan-dep.umd.js` 仍 `require('playwright')`,而 `package.json` 已無 `playwright`;發布流程(`script.txt` 含 `gDistRollup`)重產後才改為 `require('w-playwright')`,**不可跳過建置直接發布**.以 `toolg/gDistRollup.mjs` 同選項另編至暫存目錄驗證:產物 `require("w-playwright")`、載入後為函數且帶 `ensureBins`.
 - 截圖測試(`WScanDep.test.mjs` 之 `captureExSbom` 組約 8 案)每案各啟動一次 headless shell;`captureExSbom` 無注入瀏覽器之接縫,同檔共用須改 API,本輪未改(headless shell 不觸發錯誤密碼計數,屬效能選做).
 - **`dist/`、`docs/dist/` 仍為舊產物**(2026-11-06 sd330):含舊預設文字(使用端之系統名與 vue 現況規劃),由發布流程(`script.txt`)重產後才中立;本輪未重產(`cleanFolder` 會先刪 `dist`、`docs`,失敗無法以 git 還原)。以新 `src/` 另編至暫存目錄之 UMD 已驗證不含舊字樣。git 歷史與已發布之 npm 版本仍含舊文字,無法由本套件消除。
@@ -54,6 +56,8 @@
 - 「清除前次殘留之工作子夾」案之時序假設已修(2026-10-30 run02):占用者改由 `test/tools/holdDir.mjs` 等確被持有才往下;清除邏輯另有不經 ex-sbom 之確定性單元測試(`cleanStaleWork` 已匯出).
 
 ## 最近一次驗證
+
+2026-12-01(任務 sd789,排程第 789 項,`wsemi` 1.9.90→1.9.91、一般物件判定改用 `isPlainObj`):**最終碼全套 `npm test`(`--lock`)482 通過/0 失敗/0 略過**(約 1 分 25 秒;HEAD 471 案＋`unit-scanOpt` 淨增 11 案〔72→83〕);同日首次全套(初版測試)477 通過/2 失敗,2 失敗為高負載下之偶發(`api-wsdEntry`「user-level include=dev」npm 原生崩潰 0xC0000409、`captureExSbom`「呼叫端已設 PORT」PowerShell 查埠失敗),兩檔單獨重跑 40/0、兩案各連跑 5 次皆綠,與本次改動無關;修前紅:修前之 `src/scanOpt.mjs` 跑新 `unit-scanOpt` 73 通過/10 失敗,修後 83/0;變異 M1~M6(三站點各「改回自寫判型」與「拿掉判定」)皆被抓到;eslint 變更檔 0 問題;以 `toolg/gDistRollup.mjs` 同選項另編 UMD 至暫存目錄,bundle 內之判定為新語意(`Symbol.toStringTag` 偽裝通過 opt 檢測、原型為無原型之物件 reject);wsemi 1.9.90→1.9.91 之 import 封閉集(本套件用到之 6 個函數,45 檔)只有 `fsDownloadFileVerifyCore`、`_fsLink` 有程式改動(新拒受保護路徑與尾端分隔字元),本套件之 `fpOut` 皆由 `path.join` 產生,不受影響;private-guard CLEAN;獨立審查(sonnet,唯讀)12 條,屬實 2 條(README 漏列之差異)已補(其中 O1 之陣列歸屬另記回饋送規格端)、建議 6 條中 5 條已採(補測試、文件與已知限制、跑全套)、1 條另案(opt 各鍵讀到繼承屬性,屬 V4 丙／`getOptReader` 另案)、無問題 4 條.報告:主控任務 20261201014100 之 `sd789-修正報告.md`.
 
 2026-11-25(任務 20261125104406 t633c,排程第 633 項,測試端時限改取 wsemi `fsEnsureBinsBudget`、並行取兩倍,只改測試端,`src/` 0 行改動):**清空 `bin-cache`(先確認無目錄連結)後全套 `npm test`(`--lock`)399 通過/0 失敗/0 略過**(約 1 分 41 秒;與修前同為 399 案,`unit-binsAcquire` 21 案內容改寫、`api-ensureBinsLock` 1 案),**四個工具各只下載 1 次**(`WSD_TEST_BINS_TRACE` 之 `download` 事件各 1、3 個 worker 中 1 個下載;`binsTrace` 判讀 OK);單檔:冷快取 `api-scanScope` 3 通過(各工具下載 1 次、1 行程)、暖快取 `WScanDep.test.mjs` 13 通過(下載 0 次);**發布包解開之目錄全套 397 通過/2 失敗/0 略過**(2 失敗為 `unit-binManifest` 二案,依賴發布包不含之 `.gitignore`／`.npmignore`,與上輪相同、與本次無關;各工具亦只下載 1 次);修前紅:以改前之 `binsAcquire.mjs` 跑新 `unit-binsAcquire` 得 13 通過/8 失敗,修後 22 通過(含 `api-ensureBinsLock`);變異 22 個(20 個案例級轉紅、2 個〔`pkgRoot` 錯、清單名錯〕於載入期即拋錯而整檔無法載入);`unit-binsAcquire`＋`api-ensureBinsLock` 連跑 25 次全綠;eslint 變更檔 0 問題;private-guard CLEAN(含 `sgud/` 三檔 24 處本機路徑已改寫為名稱);獨立複審(sonnet,唯讀)10 條屬實,9 條已處理、1 條(`pkgRoot` 誤用 `process.cwd()` 之變異存活,影響低)未處理.報告:主控任務 20261125104406 之 `t633c-修正報告.md`.
 

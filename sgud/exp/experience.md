@@ -198,3 +198,11 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 - **鎖檔 `limitMs` 對照只是參照**：預算函式與鎖是同一算式，兩者互相對照抓不到「同時算錯」；故另斷言每個預期值大於 `totalMs`（至少涵蓋一次下載）。對照用 `offline: true` 去掉主幹清單之 `stallMs`（耦合 1.9.76 之行為：離線不加 `stallMs`）。
 - **本機路徑改寫**：`sgud/` 內三檔共 24 處本機路徑（主控報告、規格、他套件原始碼之絕對路徑）已於本輪改為名稱（`主控任務 <編號> 之 <檔>`、`dspec/<檔>`、去掉本機根）；公開庫不寫本機路徑。
 - **發布包配置重跑沿用同一路徑**：發布包解開目錄之 `ex-sbom.exe` 路徑含快取內雜湊，換路徑就觸發新的防火牆詢問；本輪解到與上輪相同之暫存路徑以重用既有規則（解開用 `tar --strip-components=1`，`npm install` 約 4 分鐘〔1036 套件〕，安裝產生之 `package-lock.json` 無倉庫位址仍先刪）。
+
+## 一般物件之判定改用 wsemi `isPlainObj`（2026-12-01，任務 sd789，排程第 789 項）
+
+- **換判定函數也是行為改變，先列「新舊判定不同之輸入」再動測試**：自寫版以 `Object.prototype.toString` 為 `[object Object]` 且原型或原型之原型為 null 判定；`isPlainObj` 只看原型。差異不只盤查表提示之「null 原型、他 realm」（兩版皆收），還有：`Symbol.toStringTag` 偽裝（含讀標籤即拋錯）、模組命名空間、`arguments`、原型被改為 `Object.prototype`／`null` 之陣列等內建物件改為有效；原型為無原型之物件、`class extends null` 實例、他 realm 刪改 `Object.prototype.constructor` 後之物件改為無效；`get` 一律拋錯之 Proxy 作為 `opt` 時改在讀 `fdTools` 才拒（訊息改變）。後四類是獨立審查以探測找出，自己初版只列了前三類——以「新舊兩版之 `parseWsdOpt` 對同一組邊角輸入實跑」之腳本逐項核對後才寫入 README。
+- **既有測試釘住舊判定**：`unit-scanOpt` 之無效表把「模組命名空間」「`Symbol.toStringTag` 偽裝」列為無效（sd330 時刻意之設計，但與 V4「不讀 `Symbol.toStringTag`」相反），改判定前先 Grep 測試之 `toStringTag|命名空間` 即可找到。
+- **「拿掉判定」之變異要帶鍵之非一般物件才看得出**：無鍵之 class 實例作為 `packageNotes`，拿掉判定後 `Object.keys` 仍為空、結果同為「視為未給」，測不出；改用帶 entry 鍵（`semver`）或帶 `body` 之 class 實例／陣列／`Map`／函數。補後 M5（拿掉 packageNotes 判定）由 3 紅增為 4 紅、M6（拿掉 entry 判定）由 1 紅增為 2 紅。
+- **全套於高負載下之兩案偶發失敗與本次無關**：首次全套 477/2——`api-wsdEntry` 之「user-level include=dev」案 npm 以 `0xC0000409`（3221226505）原生崩潰、`captureExSbom` 之「呼叫端已設 PORT」案 PowerShell 查埠失敗（排鎖時等待原因為可用記憶體與 CPU）；兩檔單獨重跑 40/0，兩案各連跑 5 次皆綠。
+- **`npm i wsemi@1.9.91` 照例補了 `package.json` 檔尾換行**，以 `tmp/` 腳本還原（同上 11-25 之例）；鎖檔之根 `version` 由 npm 同步，未手改。

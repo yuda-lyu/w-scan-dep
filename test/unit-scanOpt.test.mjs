@@ -52,7 +52,10 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
             p.revoke()
             return p.proxy
         })()
-        for (let [label, v] of [['字串', 'x'], ['數字', 1], ['布林 true', true], ['布林 false', false], ['陣列', []], ['Date', new Date()], ['Map', new Map()], ['函數', () => ({})], ['class 實例', new (class A {})()], ['包裝物件', Object('x')], ['Symbol', Symbol('s')], ['BigInt', 1n], ['模組命名空間物件(原型 null 但非一般物件)', moduleNs], ['以 Symbol.toStringTag 偽裝', { [Symbol.toStringTag]: 'X' }], ['已撤銷之 Proxy', revoked]]) {
+        //2026-12-01 sd789: 改以 wsemi isPlainObj 判定後, 模組命名空間物件與以 Symbol.toStringTag 偽裝者改為有效(見下方〈一般物件之判定〉), 自本表移出;
+        //原型為「無原型之物件」者(Object.create(Object.create(null)))改為無效, 加入本表
+        let protoTrapThrows = new Proxy({}, { getPrototypeOf: () => boom(SECRET) }) //V4: 判型即拋錯(getPrototypeOf 陷阱)
+        for (let [label, v] of [['字串', 'x'], ['數字', 1], ['布林 true', true], ['布林 false', false], ['陣列', []], ['Date', new Date()], ['Map', new Map()], ['函數', () => ({})], ['class 實例', new (class A {})()], ['包裝物件', Object('x')], ['Symbol', Symbol('s')], ['BigInt', 1n], ['原型為無原型之物件(Object.create(Object.create(null)))', Object.create(Object.create(null))], ['已撤銷之 Proxy', revoked], ['getPrototypeOf 陷阱拋錯之 Proxy', protoTrapThrows]]) {
             it(`${label}: 無效, 拋 invalid opt: must be a plain object, 且訊息不含傳入之值`, function() {
                 let err = null
                 try {
@@ -74,6 +77,108 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
             assert.strict.equal(r.systemName, 'S')
             assert.strict.notEqual(r.packageNotes, notes)
             assert.strict.equal(opt.systemName, ' S ')
+        })
+
+    })
+
+    //2026-12-01 sd789(第 789 項): 一般物件改以 wsemi isPlainObj 判定(dspec 表 O1「原型為 Object.prototype 或 null」、§4 V4「不讀 Symbol.toStringTag」之單一判定);
+    //三個判定處(opt 本身、opt.packageNotes、packageNotes 之各 entry)各有只有它抓得到之案
+    describe('一般物件之判定(wsemi isPlainObj; V4、表 O1)', function() {
+
+        let tagged = (o) => Object.assign(Object.defineProperty({}, Symbol.toStringTag, { value: 'Array' }), o) //以 Symbol.toStringTag 偽稱他種類之一般物件
+        let protoNull = (o) => Object.assign(Object.create(Object.create(null)), o) //原型為無原型之物件: 非 Object.prototype 亦非 null
+
+        describe('opt 本身', function() {
+
+            it('以 Symbol.toStringTag 偽裝之一般物件有效(V4 不讀 Symbol.toStringTag), 其鍵照常讀取', function() {
+                let r = parseWsdOpt(tagged({ systemName: '範例系統' }))
+                assert.strict.equal(r.systemName, '範例系統')
+            })
+
+            it('模組命名空間物件(原型 null)有效, 無宣告之鍵則取預設', function() {
+                //前提: 夾具 reportFixture.mjs 不匯出 systemName、packageNotes、debug、funLog、fdTools(否則本案之意義改變)
+                for (let k of ['systemName', 'packageNotes', 'debug', 'funLog', 'fdTools']) assert.strict.ok(!(k in moduleNs), `夾具不得匯出 ${k}`)
+                let r = parseWsdOpt(moduleNs)
+                assert.strict.equal(r.systemName, '')
+                assert.strict.deepStrictEqual({ ...r.packageNotes }, {})
+            })
+
+            it('arguments 物件(原型 Object.prototype)有效', function() {
+                let args = (function() {
+                    return arguments
+                })()
+                assert.strict.equal(parseWsdOpt(args).systemName, '')
+            })
+
+            it('判型不讀 Symbol.toStringTag: 包裝一般物件之 Proxy 有效, 且其 get 陷阱未收到 Symbol.toStringTag', function() {
+                let got = []
+                let px = new Proxy({ systemName: '範例系統' }, {
+                    get: (t, k, r) => {
+                        got.push(k)
+                        return Reflect.get(t, k, r)
+                    },
+                })
+                assert.strict.equal(parseWsdOpt(px).systemName, '範例系統')
+                assert.strict.ok(!got.includes(Symbol.toStringTag), '判型時不得讀取 Symbol.toStringTag')
+            })
+
+            it('原型為無原型之物件者無效(原型非 Object.prototype 亦非 null), 拋 invalid opt: must be a plain object', function() {
+                assert.strict.throws(() => parseWsdOpt(protoNull({ systemName: '範例系統' })), (e) => e.message === 'invalid opt: must be a plain object')
+            })
+
+        })
+
+        describe('opt.packageNotes', function() {
+
+            it('以 Symbol.toStringTag 偽裝之 packageNotes 有效, 其 entry 照常採用', function() {
+                let r = parseWsdOpt({ packageNotes: tagged({ semver: { body: 'B' } }) })
+                assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['semver'])
+            })
+
+            it('帶 entry 鍵之 class 實例、Map、函數之 packageNotes 視為未給(表 O1 之非一般物件; 帶鍵使拿掉判定時可觀察)', function() {
+                let withKey = (o) => Object.assign(o, { semver: { body: 'B' } })
+                for (let [label, v] of [['class 實例', withKey(new (class A {})())], ['Map', withKey(new Map())], ['函數', withKey(() => 1)]]) {
+                    assert.strict.deepStrictEqual({ ...parseWsdOpt({ packageNotes: v }).packageNotes }, {}, label)
+                }
+            })
+
+            it('原型為無原型之物件之 packageNotes 視為未給(K3), debug 時警告 packageNotes', function() {
+                let r = parseWsdOpt({ debug: true, packageNotes: protoNull({ semver: { body: 'B' } }) })
+                assert.strict.deepStrictEqual({ ...r.packageNotes }, {})
+                assert.strict.deepStrictEqual(warns, ['[w-scan-dep WScanDep] invalid opt.packageNotes: must be a plain object, using default notes only'])
+            })
+
+        })
+
+        describe('opt.packageNotes 之各 entry', function() {
+
+            it('以 Symbol.toStringTag 偽裝之 entry 有效', function() {
+                let r = parseWsdOpt({ packageNotes: { semver: tagged({ body: 'B' }) } })
+                assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['semver'])
+                assert.strict.equal(r.packageNotes.semver.body, 'B')
+            })
+
+            it('帶 body 之 class 實例、陣列、函數、Map、Date 之 entry 忽略(表 O1 之非一般物件; 帶 body 使拿掉判定時可觀察)', function() {
+                let withBody = (o) => Object.assign(o, { body: 'B' })
+                let r = parseWsdOpt({
+                    packageNotes: {
+                        a: withBody(new (class A {})()),
+                        b: withBody([]),
+                        c: withBody(() => 1),
+                        d: withBody(new Map()),
+                        e: withBody(new Date()),
+                        ok: { body: 'K' },
+                    },
+                })
+                assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['ok'])
+            })
+
+            it('原型為無原型之物件之 entry 忽略, debug 時警告 entry', function() {
+                let r = parseWsdOpt({ debug: true, packageNotes: { semver: protoNull({ body: 'B' }), vue: { body: 'V' } } })
+                assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['vue'])
+                assert.strict.deepStrictEqual(warns, ['[w-scan-dep WScanDep] invalid opt.packageNotes entry: must be a plain object with a non-blank string body (heading optional), entry ignored'])
+            })
+
         })
 
     })
