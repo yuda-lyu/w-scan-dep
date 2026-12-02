@@ -184,11 +184,13 @@
 ### 規則
 
 1. 「誰在監聽某埠」之判斷(就緒、截圖完成時之重驗、關閉後之釋放確認)一律經 `src/exsbom.mjs` 之 `portListeners(port, opt)`／`ownsPort(port, pid, opt)` → wsemi `execProcessPortPidsSync(port, { useBoth: true })`;**不自行解析 netstat**。Windows 下 wsemi 先 netstat、查無或失敗再以 `Get-NetTCPConnection -LocalPort` 確認,`useBoth` 兩者皆查取聯集(netstat 有列出時預設不再查 PowerShell,會漏掉同埠並存之 127.0.0.1 服務);`useBoth` 不可被呼叫端之 `opt` 覆寫(`...opt` 在其前)。
-2. **查詢失敗即拋錯**(`查詢埠 N 之監聽者失敗:<wsemi 之原因>`,原因取自 `opt.onTrace` 之 `settle.msg`);空陣列才是「已確認無人」,不可以失敗代替。`launchOnce` 之 catch 先結束本次子程序再拋出(不留下占埠之子程序);`captureExSbom` 回傳前重驗之失敗經既有 catch 只作廢截圖(R-EXSBOM-FAIL-01 規則 1);`finally` 之釋放確認失敗時不宣稱「埠已釋放」(只影響 log 訊息)。
+2. **查詢失敗即拋錯**(`查詢埠 N 之監聽者失敗:<wsemi 之原因>`,原因取自 `opt.onTrace` 之 `settle.msg`);空陣列才是「已確認無人」,不可以失敗代替。`launchOnce` 之 catch 先結束本次子程序再拋出(不留下占埠之子程序);`captureExSbom` 回傳前重驗之失敗經既有 catch 只作廢截圖(R-EXSBOM-FAIL-01 規則 1);`finally` 之釋放確認失敗時不宣稱「埠已釋放」(只影響 log 訊息)。**2026-12-02(sd777)補:就緒判定(`launchOnce`)與回傳前重驗(`captureExSbom`)兩站點經 `ownsPortRetry` 有界重試**(最多 3 輪、輪間隔 1 秒;暫時性失敗如高負載下 PowerShell 5.1 啟動逾時不使整個流程作廢),各輪皆失敗才拋錯,訊息為最後一輪之原因加「(共查詢 3 次皆失敗)」;已確認之結果(含「另有他服務在監聽」)不是失敗,不重試;**重試用盡不得以 netstat 之部分結果代替**(fail-closed)。
 3. PID 為數字(`Set<number>`);身分確認成立條件為集合**恰為** `{本次子程序之 PID}`。
-4. `opt` 僅供測試注入 `{ exec, platform, timeout }`(`exec` 為 spawnSync 形 `(prog, args, { src, timeout, maxBuffer }) => { status, stdout, error }`,以 `src`〔`netstat`、`powershell`、`lsof`〕分派固定輸出;範例 `test/tools/portExecKit.mjs`)。
-5. 同步呼叫(wsemi 之同步版,阻塞事件迴圈);本 OS 上新起之監聽與無人之埠每次約 0.8～1 秒(`Get-NetTCPConnection` 之 PowerShell 5.1 冷啟動)。ex-sbom 為獨立行程,不受阻塞影響;每次擷取之呼叫數為就緒時 1 次(就緒輪詢中每輪標題探測成功後各 1 次)＋回傳前重驗 1 次＋結束後釋放確認 1 次。
+4. `opt` 僅供測試注入 `{ exec, platform, timeout }`(`exec` 為 spawnSync 形 `(prog, args, { src, timeout, maxBuffer }) => { status, stdout, error }`,以 `src`〔`netstat`、`powershell`、`lsof`〕分派固定輸出;範例 `test/tools/portExecKit.mjs`);`ownsPortRetry` 另收 `{ tries, retryMs }`(預設 3、1000)。
+5. 同步呼叫(wsemi 之同步版,阻塞事件迴圈);本 OS 上新起之監聽與無人之埠每次約 0.8～1 秒(`Get-NetTCPConnection` 之 PowerShell 5.1 冷啟動)。ex-sbom 為獨立行程,不受阻塞影響;每次擷取之呼叫數為就緒時 1 輪(就緒輪詢中每輪標題探測成功後各 1 輪)＋回傳前重驗 1 輪;**結束後之釋放確認不再起 PowerShell**(2026-12-02 起改 `listeningPorts()` 之 netstat,只影響 log 訊息,見規則 8)。**每個子指令(netstat、powershell)之逾時預設 20 秒**(`QUERY_TIMEOUT_MS`;wsemi 預設 10 秒,2026-11-30 全庫連動之跟跑中 PowerShell 逾時),每輪最壞約 2×20 秒、3 輪最壞約 2 分鐘(皆同步阻塞)。
 6. **選埠用之全表快照 `listeningPorts()`／`parseNetstat` 仍為 netstat**:wsemi 只提供單一埠之查詢、無全表,逐埠查詢每次約 1 秒、不適用於掃描整個埠區間(18080～18180)。其漏列只會使選埠多選到實際被占用之埠,而 ex-sbom 於被占用之埠 bind 失敗即結束(「子程序於就緒前結束」)或身分確認不符,皆換埠重試(`MAX_ATTEMPTS` 5 次、`tried` 不重試同埠)。`parseNetstat` 只以外部位址 `0.0.0.0:0`／`[::]:0` 判定監聽,**不看狀態欄**(2026-10-30 移除 `LISTENING` 之或條件:對外連線反列 LISTENING 不再被當成監聽;方向安全——只會少迴避不存在之占用)。
+7. **為何身分確認仍須 PowerShell、不以 netstat 為主**(2026-12-02 sd777,維持規則 1):本 OS 之 TCP 表錯誤使 netstat 逐 socket 持續漏列新起之監聽;netstat 只列出本次子程序,不能排除同埠並存之他服務(只綁 127.0.0.1 者,連線優先連到它)也被列出。故 netstat 之結果只是部分,須與 PowerShell(作業系統 API)取聯集。**得不到結果之情形**:netstat/PowerShell 無法執行、逾時、離開碼非 0、輸出無法解析、埠號不合法;**處置**:fail-closed(不回傳 ok、不以空集合或部分結果代替)——暫時性者經規則 2 之重試,用盡即拋錯。
+8. **失敗路徑收尾**(2026-12-02 sd777):起了 ex-sbom 子程序之後任一步拋錯,必結束本次子程序及其子孫:`launchOnce` 之 catch 與 `captureExSbom` 之 `finally` 皆經 `stopChild`;`stopChild` 先以 `taskkill /F /T /PID`(`windowsHide: true`、`timeout` 15 秒)樹狀結束(本次子程序之 handle 仍開著,PID 不會被重用),仍未結束才 `child.kill()`;`child.kill()` 只終止該行程,其再起之子孫(如 `detached` 者)不被波及。`finally` 之釋放確認改 `listeningPorts()`(netstat,不起 PowerShell;子程序已結束時其 socket 由作業系統關閉,netstat 漏列只使訊息偏樂觀),未結束者一律寫「可能未完全關閉」。
 
 ### 盤點指令與站點全集
 
@@ -196,7 +198,8 @@
 | --- | --- | --- |
 | Grep `netstat` 於 `src/` | 只有 `src/exsbom.mjs` 之 `parseNetstat`、`listeningPorts`(選埠全表快照)與註解 | 已套(身分確認不再經 netstat 解析) |
 | Grep `listeningPorts\(` 於 `src/` | 定義與 `startExSbom` 之 `opt.snapshot \|\| listeningPorts`(選埠)一處 | 已套(`ownsPort` 與 `finally` 之釋放確認已改 `portListeners`) |
-| Grep `ownsPort\(\|portListeners\(` 於 `src/` | `launchOnce` 就緒(`ownsPort`)、`captureExSbom` 回傳前重驗(`ownsPort`)、`finally` 釋放確認(`portListeners`) | 已套(3 處站點皆 useBoth、失敗語意如規則 2) |
+| Grep `ownsPortRetry\(\|ownsPort\(\|portListeners\(` 於 `src/` | 定義(`portListeners`、`ownsPort`、`ownsPortRetry`)、`launchOnce` 就緒(`ownsPortRetry`)、`captureExSbom` 回傳前重驗(`ownsPortRetry`);**`finally` 不再呼叫**(2026-12-02 起改 `listeningPorts()`) | 已套(2 處站點皆 useBoth、有界重試、失敗語意如規則 2) |
+| Grep `taskkill` 於 `src/exsbom.mjs` | `stopChild` 一處,參數含 `/F`、`/T`、`windowsHide: true`、`timeout` | 已套(規則 8) |
 | Grep `LISTENING` 於 `src/` | 只有註解 | 已套(不看狀態欄) |
 
 ### 對應測試
@@ -207,11 +210,16 @@
 | 選埠快照不看狀態欄 | 同檔〈exsbom 選埠與 log 分類〉之 `parseNetstat` 兩案 | 對外連線反列 LISTENING 不收;狀態字錯誤(CLOSED、FIN_WAIT_1)之萬用位址列仍收 |
 | 真實環境 | `test/api-exsbomPort.test.mjs` | 真實 netstat、Get-NetTCPConnection 與真實監聽行程(`test/tools/holdPort.mjs`,埠 8991～8996,只綁本機迴圈位址):認得子程序 PID、結束後空集合、同埠並存之他監聽者(127.0.0.1 與 127.0.0.2)、無人之埠;`startExSbom` 以 `NODE_OPTIONS=--import` 預載 `fakeExSbom` 扮 ex-sbom:新起之監聽經真實查詢確認而就緒;在真實 `child_process.spawnSync` 接縫注入 netstat/powershell 失敗 → `startExSbom` 拋錯且埠上不留子程序 |
 | 經真 ex-sbom 之整合案(run01、run02 之 8 案) | `test/WScanDep.test.mjs`〈captureExSbom〉、`test/api-wsdEntry.test.mjs` 之崩潰案 | 全套 `npm test` |
+| 有界重試與預設逾時(規則 2、5;sd777) | `test/unit-exsbom.test.mjs`〈ownsPortRetry〉與「傳給子指令之逾時預設 20000 毫秒」 | 第 1 次逾時第 2 次成功、第 1 次成功不重試、他服務在監聽不重試、netstat 查到恰為本次而 PowerShell 一律逾時 → 重試 3 輪後拋錯(不回傳 ok)、`tries` 可調、輪間等待(`node:test` 之 `mock.timers` 假時鐘:差 1 毫秒未到期不進下一輪);替身 `seqExec`(`test/tools/portExecKit.mjs`) |
+| 暫時性逾時不作廢、持續逾時 fail-closed 且已收尾(規則 2、7、8;sd777) | `test/WScanDep.test.mjs`〈captureExSbom〉2 案、`test/api-exsbomPort.test.mjs` 之「就緒時之身分確認遇 PowerShell 暫時逾時」 | 以 `test/tools/psFault.mjs` 於真實 `child_process.spawnSync` 接縫、依 PowerShell 腳本內之埠鍵注入 ETIMEDOUT(不靠負載):前 2 次逾時 → 重試後完成且結果正確;一律逾時 → 重試 3 次後 fail-closed 拋錯,allSettled 一返回即無殘留 ex-sbom PID、同時執行之另一個照常完成;釋放確認不再起 PowerShell(該埠被注入之查詢次數恰 3) |
+| 樹狀收尾(規則 8;sd777) | `test/api-exsbomPort.test.mjs`「就緒後拋錯 → 本次子程序及其再起之孫行程皆已結束」 | `test/tools/fakeExSbom.mjs` 以 `FAKE_EXSBOM_GRANDCHILD` 另起 `detached` 孫行程(非 detached 者會隨 node 父行程之 job object 一併結束,測不出差異) |
 
 ### 已知缺口
 
 - `captureExSbom` 之 `finally` 釋放確認之 log 訊息(「已關閉,埠已釋放」／「可能未完全關閉」)無測試(需整個截圖流程含 playwright 才走到)。
-- 回傳前重驗(`captureExSbom` 內之 `ownsPort`)之「查詢失敗」分支無直接測試;失敗語意由 `portListeners` 之單元測試與 `startExSbom` 之 fail-closed 案(同一函數)涵蓋。
+- (2026-12-02 已補)回傳前重驗之「查詢失敗」分支:暫時性與持續性各有 `test/WScanDep.test.mjs` 一案(sd777)。
+- `stopChild` 回傳 `false`(taskkill 與 `child.kill()` 皆未能結束)時,`launchOnce` 之失敗分支忽略該結果而續試下一個埠、`captureExSbom` 之 `finally` 只改 log 訊息;無法以替身決定性重現,未改(已 `unref`,不阻止呼叫端退出)。
+- `launchOnce` 內 `fh.close()` 若拋錯,子程序尚未納入 `ex` 而不被收尾(開啟之 log 檔關閉失敗,實務上不會發生),未改、無測試。
 - Linux/macOS 之 lsof 路徑(wsemi 內)本機未實跑:本套件之 netstat/netsh/tasklist/taskkill 本即只支援 Windows。
 
 ## R-NPM-TIMEOUT-01 npm install 之時限

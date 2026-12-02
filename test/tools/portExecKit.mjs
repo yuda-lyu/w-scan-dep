@@ -46,3 +46,18 @@ export function fakeExec(outs, calls = []) {
         return r
     }
 }
+
+//seqExec, 同 fakeExec, 但 outs 之值可為陣列: 該資料來源之第 n 次呼叫取第 n 個(超過者重複最後一個); timeouts 記錄各次呼叫收到之 timeout
+export function seqExec(outs, calls = [], timeouts = []) {
+    let n = {}
+    return (prog, args, o) => {
+        calls.push(o.src)
+        timeouts.push(o.timeout)
+        let r = outs[o.src]
+        assert.strict.ok(r !== undefined, `unexpected src ${o.src}`)
+        if (!Array.isArray(r)) return r
+        let i = n[o.src] ?? 0
+        n[o.src] = i + 1
+        return r[Math.min(i, r.length - 1)]
+    }
+}

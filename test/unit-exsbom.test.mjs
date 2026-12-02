@@ -1,9 +1,11 @@
 import assert from 'assert'
+import { mock } from 'node:test'
 import fs from 'fs'
 import path from 'path'
 import { parseNetstat, parseExcluded, pickPort, classifyExSbomLog, breakDependencyCycles, exitReasonFromLog, cleanStaleWork, portListeners, ownsPort } from '../src/exsbom.mjs'
+import * as exsbom from '../src/exsbom.mjs' //sd777 新增之具名匯出(ownsPortRetry)以命名空間取用:修前版無此匯出時為斷言失敗(TypeError),不使整檔載入失敗
 import { holdDir } from './tools/holdDir.mjs'
-import { row, ns, ps, ok, err, fakeExec } from './tools/portExecKit.mjs'
+import { row, ns, ps, ok, err, fakeExec, seqExec } from './tools/portExecKit.mjs'
 
 
 //ex-sbom 服務埠自動選用與身分確認之純函式(2026-10-03 修正,見 建議w-scan-dep修正.md)
@@ -491,6 +493,92 @@ describe('exsbom portListeners 與 ownsPort(身分確認)', function() {
         })
         it('埠號不合法為失敗(拋錯)', function() {
             assert.throws(() => portListeners(0, { exec: fakeExec({}) }), /查詢埠 0 之監聽者失敗:.*invalid port: must be an integer from 1 to 65535/)
+        })
+    })
+
+    //sd777: PowerShell 5.1 於高負載下啟動逾時(wsemi 每個子指令預設 10 秒),修前一次逾時即整體拋錯、使已完成之截圖作廢。
+    //規格: 每個子指令之逾時預設 20 秒(opt.timeout 可覆寫); 暫時性失敗有界重試(最多 3 次), 重試用盡才拋(fail-closed)
+    it('傳給子指令之逾時預設 20000 毫秒,opt.timeout 可覆寫', function() {
+        let timeouts = []
+        portListeners(PORT, { exec: seqExec({ netstat: ok(ns([])), powershell: ok(ps([psMine])) }, [], timeouts) })
+        assert.strict.deepEqual(timeouts, [20000, 20000])
+        timeouts = []
+        portListeners(PORT, { timeout: 3000, exec: seqExec({ netstat: ok(ns([])), powershell: ok(ps([psMine])) }, [], timeouts) })
+        assert.strict.deepEqual(timeouts, [3000, 3000])
+    })
+
+    describe('ownsPortRetry(查詢失敗之有界重試)', function() {
+        let okOuts = { netstat: ok(ns([mine()])), powershell: ok(ps([psMine])) }
+
+        it('第 1 次 PowerShell 逾時、第 2 次成功 → 重試而得結果(ok、集合 {PID}),共查 2 輪', async function() {
+            let calls = []
+            let r = await exsbom.ownsPortRetry(PORT, ME, { retryMs: 0, exec: seqExec({ netstat: ok(ns([mine()])), powershell: [err('ETIMEDOUT'), ok(ps([psMine]))] }, calls) })
+            assert.strict.strictEqual(r.ok, true)
+            assert.strict.deepEqual([...r.set], [ME])
+            assert.strict.deepEqual(calls, ['netstat', 'powershell', 'netstat', 'powershell'])
+        })
+
+        it('第 1 次成功即不重試(只查 1 輪)', async function() {
+            let calls = []
+            let r = await exsbom.ownsPortRetry(PORT, ME, { retryMs: 0, exec: seqExec(okOuts, calls) })
+            assert.strict.strictEqual(r.ok, true)
+            assert.strict.deepEqual(calls, ['netstat', 'powershell'])
+        })
+
+        //已確認之結果(含「他服務在監聽」)不是失敗,不重試
+        it('查得他服務(不 ok)是已確認之結果,不重試', async function() {
+            let calls = []
+            let r = await exsbom.ownsPortRetry(PORT, ME, { retryMs: 0, exec: seqExec({ netstat: ok(ns([mine()])), powershell: ok(ps([psMine, psOther])) }, calls) })
+            assert.strict.strictEqual(r.ok, false)
+            assert.strict.deepEqual(calls, ['netstat', 'powershell'])
+        })
+
+        //fail-closed: netstat 已查到「恰為本次子程序」,但 PowerShell 一律逾時 → 無從排除同埠並存之他服務,不得認定為本次(不以 netstat 之部分結果代替)
+        it('netstat 查到恰為本次子程序而 PowerShell 一律逾時 → 重試 3 輪後拋錯(不回傳 ok),訊息含失敗原因與次數', async function() {
+            let calls = []
+            await assert.rejects(exsbom.ownsPortRetry(PORT, ME, { retryMs: 0, exec: seqExec({ netstat: ok(ns([mine()])), powershell: err('ETIMEDOUT') }, calls) }), (e) => {
+                assert.strict.ok(e instanceof Error)
+                assert.strict.ok(e.message.startsWith(`查詢埠 ${PORT} 之監聽者失敗:`), e.message)
+                assert.strict.match(e.message, /powershell timeout\[\d+ms\]/)
+                assert.strict.match(e.message, /共查詢 3 次皆失敗/)
+                return true
+            })
+            assert.strict.deepEqual(calls, ['netstat', 'powershell', 'netstat', 'powershell', 'netstat', 'powershell'])
+        })
+
+        it('opt.tries 可調:tries 為 1 時不重試', async function() {
+            let calls = []
+            await assert.rejects(exsbom.ownsPortRetry(PORT, ME, { tries: 1, retryMs: 0, exec: seqExec({ netstat: err('ENOENT'), powershell: err('ENOENT') }, calls) }), /netstat error\[ENOENT\].*powershell error\[ENOENT\]/)
+            assert.strict.deepEqual(calls, ['netstat', 'powershell'])
+        })
+
+        //時間本身是規格者用假時鐘(node:test mock.timers,只置換 setTimeout;mocha 之逾時計時器於載入時已取用原函數,不受影響),不以真實延時同步:
+        //未到期不進下一輪,到期才進(給負載回落之時間)
+        it('兩次查詢之間等待 retryMs(假時鐘:差 1 毫秒未到期不進下一輪,到期才進)', async function() {
+            let flush = async () => {
+                for (let i = 0; i < 10; i++) await Promise.resolve()
+            }
+            mock.timers.enable({ apis: ['setTimeout'] })
+            try {
+                let calls = []
+                let p = exsbom.ownsPortRetry(PORT, ME, { retryMs: 60, exec: seqExec({ netstat: err('ENOENT'), powershell: err('ENOENT') }, calls) })
+                let settled = p.then(() => 'resolved', () => 'rejected')
+                await flush()
+                assert.strict.strictEqual(calls.length, 2, '第 1 輪(netstat、powershell)已查,應在等待而未進第 2 輪')
+                mock.timers.tick(59)
+                await flush()
+                assert.strict.strictEqual(calls.length, 2, '差 1 毫秒未到期,不應進第 2 輪')
+                mock.timers.tick(1)
+                await flush()
+                assert.strict.strictEqual(calls.length, 4, '到期後進第 2 輪')
+                mock.timers.tick(60)
+                await flush()
+                assert.strict.strictEqual(calls.length, 6, '再到期後進第 3 輪(最後一輪,其後不再等待)')
+                assert.strict.strictEqual(await settled, 'rejected')
+            }
+            finally {
+                mock.timers.reset()
+            }
         })
     })
 

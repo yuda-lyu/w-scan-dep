@@ -5,13 +5,15 @@ import path from 'path'
 import cp from 'child_process'
 import { pathToFileURL } from 'url'
 import { syncBuiltinESMExports } from 'module'
-import { portListeners, ownsPort, startExSbom } from '../src/exsbom.mjs'
+import { portListeners, ownsPort, startExSbom, captureExSbom } from '../src/exsbom.mjs'
+import { injectPsFault } from './tools/psFault.mjs'
 
 
 //埠之監聽者之身分確認(2026-10-30, Gitea #24 之 TCP 表異常)之真實環境案: 真實之 netstat、Get-NetTCPConnection 與真實之監聽行程, 不以替身代替系統查詢
 //(替身案見 unit-exsbom.test.mjs〈exsbom portListeners 與 ownsPort〉)。Windows 11 26300(KB5127936)之系統 TCP 狀態值錯誤,
 //netstat 會整列漏列新起之監聽(本機實測新起之監聽約半數不在 netstat 輸出中), 修前以 netstat 全表判定之 ownsPort 因而隨機誤判。
-//埠固定且 ≥ 8000(不隨機): 本檔 8991~8996, 他檔已用 8985、8987~8989(hangRegistry)、18080~18180(ex-sbom)。只綁本機迴圈位址, 不觸發防火牆詢問
+//埠固定且 ≥ 8000(不隨機): 本檔 8991~8996、9001, 他檔已用 8985、8987~8989(hangRegistry)、8997(api-installScope)、8998(api-wsdEntry)、8999(api-installScopeEnv)、18080~18180(ex-sbom)。
+//只綁本機迴圈位址, 不觸發防火牆詢問
 describe('exsbom 埠之監聽者之身分確認(真實環境)', function() {
     this.timeout(180000)
 
@@ -164,8 +166,75 @@ describe('exsbom 埠之監聽者之身分確認(真實環境)', function() {
         assert.strict.ok(ex === null, 'startExSbom 不應回傳(查詢失敗須拋錯)')
         assert.strict.ok(err, 'startExSbom 應因查詢失敗而拋錯, 而非當成沒人占用繼續')
         assert.strict.match(err.message, /^查詢埠 8995 之監聽者失敗:.*netstat error\[ENOENT\].*powershell error\[ENOENT\]/)
+        assert.strict.match(err.message, /共查詢 3 次皆失敗/) //sd777: 暫時性失敗有界重試,用盡才拋(此處為持續性失敗)
         assert.strict.deepEqual([...new Set(hits)].sort(), ['netstat.exe', 'powershell.exe']) //兩個資料來源皆被查過(useBoth)
         assert.strict.strictEqual(await refused(8995), true, '拋錯後 8995 不應仍有占埠之子程序')
+    })
+
+    //sd777: 就緒判定之身分確認遇 PowerShell 暫時逾時(注入前 2 次,不靠負載)時重試而就緒,不使整個啟動失敗(修前第 1 次逾時即拋錯)
+    it('startExSbom:就緒時之身分確認遇 PowerShell 暫時逾時(注入前 2 次)→ 重試後就緒,為本次子程序', async function() {
+        let fault = injectPsFault()
+        fault.arm(9001, 2)
+        let ex
+        try {
+            ex = await withFake(() => startExSbom(process.execPath, root, () => {}, { snapshot: () => new Map(), first: 9001, last: 9001 }))
+        }
+        finally {
+            fault.restore()
+        }
+        assert.strict.strictEqual(fault.st.hits, 2, '注入之逾時應確實發生 2 次')
+        assert.strict.strictEqual(ex.port, 9001)
+        assert.strict.strictEqual(ownsPort(9001, ex.child.pid).ok, true) //真實查詢確認確為本次子程序(非靠注入)
+    })
+
+    //sd777: 起了 ex-sbom 之後任一步拋錯, 必樹狀收尾(本次子行程及其子孫)。以 fakeExSbom 另起一個孫行程(FAKE_EXSBOM_GRANDCHILD)模擬;
+    //修前以 child.kill() 先終止本次子行程, 其再起之孫行程不被波及(Windows 不會連帶結束子孫)而殘留。
+    //於就緒後以 opt.onReady 拋錯(截圖流程尚未開始), 經 captureExSbom 之 finally 收尾
+    it('captureExSbom:就緒後拋錯 → 本次子程序及其再起之孫行程皆已結束(樹狀收尾),不留占埠者', async function() {
+        let gcFile = path.join(root, 'grandchild.pid')
+        let spdx = path.resolve('./test/fixtures/clean.spdx.json')
+        process.env.FAKE_EXSBOM_GRANDCHILD = gcFile
+        let err = null
+        try {
+            await withFake(() => captureExSbom(process.execPath, spdx, path.join(root, 'pics'), () => {}, {
+                workRoot: path.join(root, 'work'),
+                snapshot: () => new Map(),
+                first: 8996,
+                last: 8996,
+                onReady: () => {
+                    throw new Error('boom-after-ready')
+                },
+            }))
+        }
+        catch (e) {
+            err = e
+        }
+        finally {
+            delete process.env.FAKE_EXSBOM_GRANDCHILD
+        }
+        let gcPid = Number(fs.readFileSync(gcFile, 'utf8'))
+        let alive = (pid) => {
+            try {
+                process.kill(pid, 0)
+                return true
+            }
+            catch (e) {
+                return e.code === 'EPERM'
+            }
+        }
+        try {
+            assert.strict.ok(err && /boom-after-ready/.test(err.message), String(err?.message))
+            assert.strict.ok(Number.isInteger(gcPid) && gcPid > 0, `孫行程 PID 檔內容: ${gcPid}`)
+            assert.strict.ok(procs.length >= 1 && procs.every((c) => c.exitCode !== null || c.signalCode !== null), '本次子程序應已結束')
+            //孫行程之結束於 taskkill 回返時已完成; 以條件輪詢(非固定延時)容許作業系統回收行程之些微延遲
+            let end = Date.now() + 5000
+            while (alive(gcPid) && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 50))
+            assert.strict.strictEqual(alive(gcPid), false, `孫行程 PID ${gcPid} 仍存活(未樹狀收尾)`)
+            assert.strict.strictEqual(await refused(8996), true, '拋錯後 8996 不應仍有占埠之子程序')
+        }
+        finally {
+            if (alive(gcPid)) process.kill(gcPid) //修前版殘留者由本測試結束之
+        }
     })
 
 })

@@ -13,6 +13,10 @@
 // (2026-10-30 修正:埠之監聽者之身分確認改用 wsemi execProcessPortPidsSync(useBoth),不再自行解析 netstat——
 //  Windows 11 26300 + KB5127936 之 TCP 狀態值錯誤,netstat 會整列漏列新起之監聽、對外連線反列 LISTENING;
 //  選埠用之全表快照仍為 netstat(listeningPorts),漏列只會使之多選到被占用之埠而換埠重試。)
+// (2026-12-02 修正,使用端回報之全庫連動跟跑:高負載下 PowerShell 5.1 啟動逾時,netstat 已查到 1 筆仍整體失敗,已完成之截圖被作廢:
+//  1) 身分確認之查詢逾時預設 20 秒(wsemi 預設 10 秒),暫時性失敗有界重試(ownsPortRetry,最多 3 輪);仍失敗才拋錯(fail-closed,不以 netstat 之部分結果代替);
+//  2) 結束後之釋放確認不再起 PowerShell(改 netstat,只影響 log 訊息);
+//  3) stopChild 先以 taskkill /F /T 樹狀結束本次子程序及其子孫。)
 import { mkdir, rm, mkdtemp, readdir, rmdir, readFile, writeFile, open } from 'node:fs/promises'
 import { spawn, spawnSync } from 'node:child_process'
 import { join, basename } from 'node:path'
@@ -26,6 +30,11 @@ const TITLE_RE = /<title>\s*ex-sbom\s*<\/title>/i
 const SUB_RE = /^(\d+)-[A-Za-z0-9]{6}$/ // 本次專用子夾:<pid>-<mkdtemp 6 碼>
 const MAX_ATTEMPTS = 5
 const READY_MS = 90000 // 每次嘗試之就緒期限(牆鐘)
+// 埠之監聽者之身分確認(portListeners):wsemi 每個子指令(netstat、powershell)之逾時預設 10 秒,高負載下 PowerShell 5.1 之啟動可逾時,
+// 故逾時預設 20 秒,且暫時性失敗有界重試(最多 QUERY_TRIES 輪,輪間隔 QUERY_RETRY_MS)。每輪同步阻塞,最壞約 QUERY_TRIES × 2 × QUERY_TIMEOUT_MS
+const QUERY_TIMEOUT_MS = 20000
+const QUERY_TRIES = 3
+const QUERY_RETRY_MS = 1000
 
 // netstat -ano 之 TCP 監聽列 → Map<port, Set<pid>>,只供選埠(listeningPorts)之全表快照。監聽列只以外部位址 0.0.0.0:0/[::]:0 判定,
 // 不看狀態欄:在地化之狀態字不可靠,且 Windows 11 26300(KB5127936)之 TCP 狀態值錯誤,對外連線可被列為 LISTENING(2026-10-30 起不再以 LISTENING 為或條件)。
@@ -240,13 +249,15 @@ async function waitExit(st, ms) {
     return st.exited
 }
 
-// 結束本次子程序:先以 handle 終止(不受 PID 重用影響),仍在才以 PID 樹狀殺;回傳是否已結束
+// 結束本次子程序及其子孫(樹狀):先以 taskkill /F /T 依 PID 殺整棵樹(須在父行程仍在時才殺得到其子孫;child.kill() 只終止該行程,
+// 其再起之子孫不被波及)。本次子程序尚未結束(st.exited 為 false)且 child 之 handle 仍開著,Windows 不會把該 PID 重用給他行程,故依 PID 殺樹安全。
+// taskkill 失敗或行程仍在才以 handle 終止;回傳是否已結束
 async function stopChild(ex) {
     const { child, st } = ex
     if (st.exited || !child.pid) return true
-    child.kill()
+    spawnSync(join(SYS32, 'taskkill.exe'), ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true, timeout: 15000 })
     if (await waitExit(st, 5000)) return true
-    spawnSync(join(SYS32, 'taskkill.exe'), ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true })
+    child.kill()
     if (await waitExit(st, 5000)) return true
     child.unref() // 仍無法結束:不讓其 handle 阻止呼叫端退出
     return false
@@ -256,10 +267,16 @@ async function stopChild(ex) {
 // 本機(Windows 11 26300 + KB5127936)之 TCP 狀態值錯誤,netstat 會整列漏列新起之監聽、對外連線反列 LISTENING,故身分確認不自行解析 netstat;
 // netstat 有列出時預設不再查 PowerShell,可能只得部分監聽者(如漏列同埠並存之 127.0.0.1 服務),故一律 useBoth。
 // 查詢失敗即拋錯(空陣列才是「已確認無人」,不可把失敗當成沒人占用);訊息取自 wsemi 之 settle 事件。
-// opt 供測試注入 { exec, platform, timeout }(exec 為 spawnSync 形,見 wsemi execProcessPortPidsSync)。同步呼叫,Windows 下每次約 1 秒(阻塞事件迴圈)
+// opt 供測試注入 { exec, platform, timeout }(exec 為 spawnSync 形,見 wsemi execProcessPortPidsSync);每個子指令之逾時預設 QUERY_TIMEOUT_MS。同步呼叫,Windows 下每次約 1 秒(阻塞事件迴圈)
+//
+// 何以仍須 PowerShell(netstat 已查到 PID 時不能只靠它):本機 TCP 表之狀態值錯誤使 netstat 整列漏列新起之監聽,且是逐 socket 持續漏列(見上);
+// netstat 只列出本次子程序、不代表同埠並存之他服務(只綁 127.0.0.1 者,連線會優先連到它)也被列出。故 netstat 之結果只是部分,須與 PowerShell(作業系統 API)取聯集。
+// 得不到結果之情形:netstat/PowerShell 無法執行、逾時、離開碼非 0、輸出無法解析、埠號不合法。處置為 fail-closed:不以 netstat 之部分結果代替、不以空集合代替,
+// 一律拋錯;暫時性之失敗(高負載下 PowerShell 5.1 啟動逾時)由 ownsPortRetry 有界重試,重試用盡才拋錯。
 export function portListeners(port, opt = {}) {
     let msg = ''
     const pids = execProcessPortPidsSync(port, {
+        timeout: QUERY_TIMEOUT_MS,
         ...opt,
         useBoth: true,
         onTrace: (e) => {
@@ -274,6 +291,24 @@ export function portListeners(port, opt = {}) {
 export function ownsPort(port, pid, opt = {}) {
     const set = new Set(portListeners(port, opt))
     return { set, ok: set.size === 1 && set.has(pid) }
+}
+
+// 同 ownsPort,但查詢失敗(拋錯)時有界重試:最多 opt.tries 輪(預設 QUERY_TRIES),輪間隔 opt.retryMs(預設 QUERY_RETRY_MS)毫秒,給高負載回落之時間;
+// 已確認之結果(含「另有他服務在監聽」)不是失敗,不重試。各輪皆失敗才拋錯(fail-closed:不回傳 ok、不以空集合代替),訊息為最後一輪之原因加輪數。
+// 其餘之 opt(exec、platform、timeout)轉交 ownsPort
+export async function ownsPortRetry(port, pid, opt = {}) {
+    const { tries = QUERY_TRIES, retryMs = QUERY_RETRY_MS, ...q } = opt
+    let last
+    for (let i = 1; i <= tries; i++) {
+        try {
+            return ownsPort(port, pid, q)
+        }
+        catch (e) {
+            last = e
+            if (i < tries) await sleep(retryMs)
+        }
+    }
+    throw new Error(`${last.message}(共查詢 ${tries} 次皆失敗)`)
 }
 
 async function probeTitle(port) {
@@ -325,7 +360,7 @@ async function launchOnce(exe, cwd, port, logPath) {
             }
             const baseUrl = await probeTitle(port)
             if (!baseUrl) continue
-            const own = ownsPort(port, child.pid)
+            const own = await ownsPortRetry(port, child.pid)
             if (own.ok) return { ok: true, ...ex, baseUrl }
             if ([...own.set].some((pid) => pid !== child.pid)) {
                 await stopChild(ex)
@@ -574,8 +609,8 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
                 await sleep(200)
             }
 
-            // 回傳前重驗:截圖全程之服務仍為本次子程序
-            const own = ownsPort(ex.port, ex.child.pid)
+            // 回傳前重驗:截圖全程之服務仍為本次子程序(暫時性之查詢失敗有界重試,不使已完成之截圖作廢;重試用盡才作廢)
+            const own = await ownsPortRetry(ex.port, ex.child.pid)
             if (!own.ok) {
                 const who = describeOccupants(new Map([[ex.port, own.set]]), [ex.port]).join('')
                 throw new Error(`截圖完成時埠 ${ex.port} 之監聽者已非本次 ex-sbom(PID ${ex.child.pid};現為 ${who || '無'}),本次截圖作廢`)
@@ -603,14 +638,18 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
         if (browser) await browser.close().catch(() => {})
         if (ex) {
             const gone = await stopChild(ex).catch(() => false)
-            let still = false
-            try {
-                still = portListeners(ex.port).includes(ex.child.pid)
+            // 釋放確認只影響 log 訊息,不起 PowerShell(清理路徑上之阻塞與逾時皆無益):子程序已結束時其監聽 socket 已由作業系統關閉,
+            // 再以 netstat(listeningPorts)確認該埠上已無本次 PID;netstat 漏列只會使訊息偏樂觀。未結束(gone 為 false)者一律寫「可能未完全關閉」
+            let released = gone
+            if (gone) {
+                try {
+                    released = !listeningPorts().get(ex.port)?.has(ex.child.pid)
+                }
+                catch {
+                    released = false // 查詢失敗:無從確認,不宣稱埠已釋放(只影響訊息)
+                }
             }
-            catch {
-                still = true // 查詢失敗:無從確認,不宣稱埠已釋放(只影響訊息)
-            }
-            log(`[ex-sbom] 服務${gone && !still ? '已關閉,埠已釋放' : `可能未完全關閉(PID ${ex.child.pid},埠 ${ex.port})`}`)
+            log(`[ex-sbom] 服務${released ? '已關閉,埠已釋放' : `可能未完全關閉(PID ${ex.child.pid},埠 ${ex.port})`}`)
         }
         try {
             await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })

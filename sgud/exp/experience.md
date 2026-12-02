@@ -219,3 +219,14 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 - **轉傳入口之 `opt`(`ensureBins`)不能只靠下游**:wsemi 1.9.93 之 `fsEnsureBins` 有嚴格鍵,但對類別實例、陣列、`Map` 等非一般物件之 opt 照樣以其自有可列舉鍵採用(只拒已撤銷之 Proxy);須自己判 `rd.opt`。轉傳時**複製描述子而不取值**(`Object.getOwnPropertyDescriptor` → `Object.defineProperty`),使存取器只由下游讀一次、讀取拋錯由下游以 `E_ARG` 處置;改為逐鍵 `opt[k]` 取值之變異(E8)於初版測試存活——「恰讀 1 次」與「下游拒絕之訊息」皆不分辨由哪一層讀,須以「Proxy 之 `get` 陷阱不被諮詢」才分得出。`ensureBins` 改為 async 後,拒收以 reject 回報(V16);測試以同步呼叫取回 Promise 判定「未同步拋出」(`catchErr` 以 `await fun()` 包覆,同步拋出與 reject 不分)。
 - **修前紅之守門**:拒收類案之修前版會走到下游而「連外」或寫入;測試內以離線(`W_BIN_OFFLINE`)、空鏡像、專屬快取根與禁用全域 `fetch` 守門(skill role-coder-for-test §5.2),修前版只會以 `E_OFFLINE_MISSING` 失敗、不連外。
 - **下游盤點用 node 腳本逐套件掃 `src`／`test`／`toolg`**：Grep 工具之 `glob` 不支援大括號內之 `!` 排除（本套件自身之檔照列、排除失效）；自有套件群共 137 個套件無依賴 `w-scan-dep` 者，另 2 個套件之註解提及（其中一處之敘述「同 w-scan-dep 明確拒絕已移除之 `opt.fdTools`」已與本輪行為不同，只列不改）。
+
+## 查埠逾時與失敗路徑殘留（2026-12-02，任務 sd777，排程第 777 項）
+
+- **根因**：`portListeners` 一律 `useBoth: true`（`src/exsbom.mjs` 之 `portListeners`），wsemi 於 `useBoth` 時 PowerShell 失敗即整體失敗、不以 netstat 之部分結果代替（wsemi `_execPortPids.mjs` 之 `plan`）；每個子指令逾時預設 10 秒，高負載（全庫連動之跟跑）下 PowerShell 5.1 啟動逾時 ⇒ 「netstat found 1, powershell timeout[10000ms]」，而回傳前重驗（`captureExSbom`）無重試，已完成之截圖整個作廢。以故障注入在**修前碼**重現同一堆疊（`portListeners ← ownsPort ← captureExSbom 回傳前重驗`）。
+- **「殘留 ex-sbom PID」與 `after all` 之 EPERM 不是產品洩漏**：產品之失敗路徑（`launchOnce` 之 catch、`captureExSbom` 之 `finally`）皆經 `stopChild`，且 `captureExSbom` 於 `finally` 完成後才 reject。原測試以 `Promise.all` 並行兩個，首個拒絕即返回，另一個仍在跑（其 ex-sbom 與工作目錄尚在）⇒ `afterEach` 之殘留檢查與 `after` 之 `rmSync` 連帶失敗，蓋掉真正之原因。兩個並行之案一律 `Promise.allSettled` 後再斷言。
+- **維持 netstat＋PowerShell 聯集，不改為 netstat 為主**：本 OS 之 TCP 表錯誤使 netstat 逐 socket 持續漏列；netstat 只列出本次子程序，不能排除同埠並存之 127.0.0.1 服務。處置為「逾時 20 秒＋有界重試 3 輪」，用盡才 fail-closed 拋錯。可不起 PowerShell 者只有診斷用之釋放確認（改 netstat）。
+- **node 之非 detached 孫行程於 node 父行程被 `TerminateProcess` 時會隨之結束**（node v24.22.1 實測：libuv 之 job object），故以 node 假程序測「只終止本行程、不及子孫」時，孫行程須 `detached: true`，否則修前不紅；Go 寫成之真實 ex-sbom 無此行為。`taskkill /T` 依 `ParentProcessId` 走訪，detached 之孫行程仍被殺到（須在父行程仍在時）。第一版測試因此於修前版為綠，改 detached 後才紅。
+- **故障注入接縫**：wsemi 之預設執行函數經 `child_process` 預設匯出物件之 `spawnSync` 屬性於呼叫當下取用，置換該屬性即可攔下 `powershell.exe`（`test/tools/psFault.mjs`）；不呼叫 `syncBuiltinESMExports`，`src/exsbom.mjs` 之具名匯入（netstat 快照、taskkill）不受影響。以 PowerShell 腳本內之 `$want = <埠>`（`-EncodedCommand` 解碼）為鍵，同時執行之他個 ex-sbom 之查詢不被波及；以 `onReady` 於就緒後才武裝，只波及截圖完成後之確認。
+- **新增測試埠前先 Grep 全測試目錄之 8900～9100**：8997（`api-installScope`）、8998（`api-wsdEntry`）、8999（`api-installScopeEnv`）皆已被他檔占用，`--parallel` 下會撞；本輪取 9001。
+- **修前紅之分類**：`unit-exsbom` 7 案紅（1 案預設逾時 10000≠20000、6 案新匯出缺實作為 TypeError，屬「缺實作」非行為差異）、`WScanDep.test.mjs` 2 案紅（暫時逾時被作廢——同一堆疊；一律逾時之查詢次數 2≠3）、`api-exsbomPort` 樹狀收尾 1 案紅（detached 孫行程殘留）；「兩個同時執行」原案與「一律逾時」案之「無殘留 PID」斷言於修前為綠（產品原已收尾）——以變異 M8（`finally` 不收尾）證其鑑別力，不宣稱修前紅。
+- **變異跑器（`stopChild`／`finally` 類）會留下真實 ex-sbom**：M8（`finally` 不收尾）使 mocha 因孤兒行程無法結束而掛至逾時（5 分鐘）；跑器以 `tasklist` 之 PID 差集收回本次新增之 ex-sbom（不以映像名全殺，免波及他人），並以雜湊回驗還原。

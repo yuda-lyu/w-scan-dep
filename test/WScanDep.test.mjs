@@ -8,6 +8,7 @@ import wsd from '../src/WScanDep.mjs'
 import { ensureTestBins } from './tools/binsAcquire.mjs'
 import { captureExSbom, listeningPorts, excludedPorts, pickPort } from '../src/exsbom.mjs'
 import { holdDir } from './tools/holdDir.mjs'
+import { injectPsFault } from './tools/psFault.mjs'
 
 
 //完整掃描(連網): 掃描工具由 ensureTestBins 於 before 一次取齊(唯一取得點, test/tools/binsAcquire.mjs; 首次自 GitHub 下載並校驗, 存於 bin-cache/ 或 W_BIN_CACHE;
@@ -165,14 +166,59 @@ describe('captureExSbom', function() {
     it('兩個同時執行且選到同一埠時,輸者換埠,兩者結果各自正確', async function() {
         let base = freeBase(18120)
         let opt = (w) => ({ workRoot: path.join(root, w), snapshot: () => new Map(), first: base, last: base + 20 })
-        let [a, b] = await Promise.all([
+        //以 allSettled 等兩者皆結束再斷言:Promise.all 於首個拒絕即返回,另一個仍在跑(其 ex-sbom 與工作目錄尚在),
+        //使 afterEach 之殘留檢查與 after 之 rmSync 連帶失敗而蓋掉真正之失敗原因(sd777)
+        let [ra, rb] = await Promise.allSettled([
             captureExSbom(exe, vuln, path.join(root, 'pics-a'), quiet, opt('work-a')),
             captureExSbom(exe, clean, path.join(root, 'pics-b'), quiet, opt('work-b')),
         ])
+        assert.strict.strictEqual(ra.status, 'fulfilled', String(ra.reason?.message))
+        assert.strict.strictEqual(rb.status, 'fulfilled', String(rb.reason?.message))
+        let a = ra.value
+        let b = rb.value
         assert.strict.notStrictEqual(a.port, b.port)
         assert.strict.ok([a.port, b.port].includes(base))
         assert.strict.ok(names(a).includes('semver@7.0.0'), names(a).join(','))
         assert.strict.deepEqual(names(b), [])
+    })
+
+    //sd777:全庫連動之跟跑中,同時執行案於截圖完成後之埠確認遇 PowerShell 5.1 啟動逾時(netstat 已查到 1 筆而 powershell 逾時 10 秒),
+    //整個 captureExSbom 作廢。以注入使該埠之 powershell.exe 呼叫逾時(test/tools/psFault.mjs;以 onReady 於就緒後才啟動注入, 故只波及截圖完成後之確認),不靠負載。
+    //規格: 暫時性之查詢失敗(前 2 次)不使已完成之截圖作廢(重試最多 3 次); 注入確實發生(hits)
+    it('截圖完成後之埠確認遇 PowerShell 暫時逾時(注入前 2 次)時重試,不作廢截圖,結果正確且不留殘留', async function() {
+        let fault = injectPsFault()
+        let r
+        try {
+            r = await captureExSbom(exe, vuln, pics, quiet, { workRoot: work, onReady: (ex) => fault.arm(ex.port, 2) })
+        }
+        finally {
+            fault.restore()
+        }
+        assert.strict.strictEqual(fault.st.hits, 2, '注入之逾時應確實發生 2 次')
+        assert.strict.ok(fault.st.passed >= 1, '第 3 次查詢應走真實 PowerShell 而成功')
+        assert.strict.ok(names(r).includes('semver@7.0.0'), names(r).join(','))
+        assert.strict.deepEqual([...exPids()].filter((p) => !pids0.has(p)), [], '拋錯或結束後不得留下本案之 ex-sbom')
+    })
+
+    //sd777: fail-closed 與失敗路徑收尾: 該埠之 PowerShell 一律逾時(注入)時, 查詢雖有 netstat 之部分結果仍不得認定為本次子程序, 重試用盡後拋錯;
+    //起了 ex-sbom 之後拋錯, 必已結束本次 ex-sbom(allSettled 一返回即無殘留 PID, 不等待)。同時執行之另一個(另一段埠, 不受注入波及)照常完成
+    //規格: 查詢次數恰為 3(重試上限); 結束後之釋放確認不再起 PowerShell(否則此處為 4 次)
+    it('截圖完成後之埠確認之 PowerShell 一律逾時(注入)時,重試 3 次後 fail-closed 拋錯;本次 ex-sbom 已收尾,同時執行之另一個不受影響', async function() {
+        let fault = injectPsFault()
+        let baseB = freeBase(18150)
+        let [ra, rb] = await Promise.allSettled([
+            captureExSbom(exe, vuln, path.join(root, 'pics-a'), quiet, { workRoot: path.join(root, 'work-a'), onReady: (ex) => fault.arm(ex.port, Infinity) }),
+            captureExSbom(exe, clean, path.join(root, 'pics-b'), quiet, { workRoot: path.join(root, 'work-b'), first: baseB, last: baseB + 20 }),
+        ])
+        fault.restore()
+        let left = [...exPids()].filter((p) => !pids0.has(p))
+        assert.strict.strictEqual(ra.status, 'rejected', 'A 應因查詢失敗而拋錯(fail-closed)')
+        assert.strict.match(ra.reason.message, /^查詢埠 \d+ 之監聽者失敗:.*powershell timeout/)
+        assert.strict.strictEqual(fault.st.hits, 3, `該埠被注入失敗之 PowerShell 查詢次數: ${fault.st.hits}`)
+        assert.strict.strictEqual(rb.status, 'fulfilled', String(rb.reason?.message))
+        assert.strict.deepEqual(names(rb.value), [])
+        assert.strict.deepEqual(left, [], `殘留 ex-sbom PID:${left}`)
+        assert.strict.ok(!fs.existsSync(path.join(root, 'work-a')) && !fs.existsSync(path.join(root, 'work-b')), '工作目錄應已刪除')
     })
 
     it('清除前次殘留之工作子夾:只清建立者已不存在且名稱相符者,被占用者略過並照常完成', async function() {
