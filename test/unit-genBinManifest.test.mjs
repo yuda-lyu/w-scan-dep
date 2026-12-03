@@ -5,6 +5,7 @@ import assert from 'assert'
 import fsEnsureBins from 'wsemi/src/fsEnsureBins.mjs'
 import { parseChecksums, tagUrl, tagOfUrl, genManifest, genEntry, VENDORS } from '../toolg/genBinManifest.mjs'
 import { makeRelease, sha256, flip, catchErr } from './tools/fakeBins.mjs'
+import { runDateChild } from './tools/runDateChild.mjs'
 
 
 //規格: 外部執行檔之存放下載校驗與離線(制式規格) M1~M3、U2、U3: 更新工具由廠商最新版產生清單, 且不手寫雜湊
@@ -236,6 +237,35 @@ describe(`toolg/genBinManifest.mjs`, function() {
     it(`should export genEntry returning the entry with the verification basis (M3)`, async function() {
         let r = await genEntry(VENDORS[3], { api, workDir: fdWork, today: '2026-01-02' })
         assert.strict.deepStrictEqual([r.key, r.tag, r.asset, r.checksums], ['ex-sbom', 'v0.2.0', 'ex-sbom.exe', null])
+    })
+
+    //R-DATE-01: 未給opt.today(含''、null)時note之核對日期為執行主機本地之日曆日(YYYY-MM-DD, 年份4位補零), 每次產生清單取一次; 給了照用
+    //時區由子行程之env.TZ指定, 固定「現在」之時刻(test/tools/reportDateChild.mjs, 首則log後模擬跨午夜); API仍由本檔之本機伺服器扮演
+    it(`should write the local calendar date of the host, taken once, into the notes when opt.today is not given, and opt.today as given (R-DATE-01)`, async function() {
+        let calls = [
+            { instant: '2026-03-01T23:30:00Z' },
+            { instant: '2026-12-31T20:00:00Z', today: '' },
+            { instant: '2028-02-29T03:00:00Z', today: null },
+            { instant: '2026-07-01T07:30:00Z' }, //洛杉磯夏令時間之00:30
+            { instant: '2026-05-31T16:01:00Z' }, //台北午夜後一分鐘
+            { instant: '0050-03-04T12:00:00Z' },
+            { instant: '2026-03-01T23:30:00Z', today: '2026-01-02' },
+        ]
+        let zones = [
+            { tz: 'Asia/Taipei', offsets: [-480, -480], days: ['2026-03-02', '2027-01-01', '2028-02-29', '2026-07-01', '2026-06-01', '0050-03-04', '2026-01-02'] },
+            { tz: 'America/Los_Angeles', offsets: [480, 420], days: ['2026-03-01', '2026-12-31', '2028-02-28', '2026-07-01', '2026-05-31', '0050-03-04', '2026-01-02'] },
+        ]
+        for (let [k, z] of zones.entries()) {
+            let got = await runDateChild(z.tz, { mode: 'gen', api, workDir: path.join(fdt, `date${k}`), calls })
+            assert.strict.deepStrictEqual(got.offsets, z.offsets) //env.TZ確已生效
+            assert.strict.deepStrictEqual(got.results, z.days.map((d) => ({ advanced: true, days: [d, d, d, d] }))) //四項清單之note皆為該日
+        }
+    })
+
+    //接線: 未給opt.today時之日期取自wsemi nowDay2str(替身)
+    it(`should take the default today of the notes from wsemi nowDay2str (R-DATE-01 wiring)`, async function() {
+        let got = await runDateChild('UTC', { mode: 'gen', api, workDir: path.join(fdt, 'date-wiring'), calls: [{ instant: '2026-03-01T23:30:00Z' }], stubDay: 'STUB-DAY' })
+        assert.strict.deepStrictEqual(got.results, [{ advanced: true, days: ['STUB-DAY', 'STUB-DAY', 'STUB-DAY', 'STUB-DAY'] }])
     })
 
 })

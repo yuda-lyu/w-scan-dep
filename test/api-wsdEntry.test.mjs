@@ -1,8 +1,6 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
-import { EventEmitter } from 'events'
-import { PassThrough } from 'stream'
 import cp from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { pathToFileURL } from 'url'
@@ -12,6 +10,7 @@ import { makeRelease, putMirror, makeFakePkg, withEnv } from './tools/fakeBins.m
 import { hangRegistry } from './tools/hangRegistry.mjs'
 import { fakeNpmRegistry } from './tools/fakeNpmRegistry.mjs'
 import { scopePackages, scopeProject, scopeInstalled, scopeNotInstalled } from './tools/scopeFixture.mjs'
+import { writeScanOutput, fakeChildOk, fakeToolOk } from './tools/wsdStubs.mjs'
 
 
 //規格: 外部執行檔之存放下載校驗與離線(制式規格)§9 套件層測試: 無法注入fetch之入口(主函數WScanDep)須攔截全域fetch並斷言未被呼叫,
@@ -43,44 +42,6 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     let hangName = null
     let hangPort = 8989
 
-    //依被攔截之掃描工具之參數寫出其產物(scan.mjs之runSyft、runGrype、runOsv所讀者)
-    let argOut = (args, prefix) => (args.find((a) => a.startsWith(prefix)) || '').slice(prefix.length)
-    let semverVuln = { id: 'GHSA-c2qf-rxjj-qqgw', summary: 'semver vulnerable to Regular Expression Denial of Service', aliases: ['CVE-2022-25883'] }
-    let writeScanOutput = (cmd, args) => {
-        if (/syft\.exe$/i.test(cmd)) {
-            fs.writeFileSync(argOut(args, 'spdx-json='), cycleSpdx)
-            fs.writeFileSync(argOut(args, 'cyclonedx-json='), '{}')
-        }
-        else if (/grype\.exe$/i.test(cmd)) {
-            fs.writeFileSync(argOut(args, 'table='), 'semver 7.0.0 7.5.2 npm GHSA-c2qf-rxjj-qqgw Medium\n')
-            fs.writeFileSync(argOut(args, 'json='), JSON.stringify({ matches: [{ artifact: { name: 'semver', version: '7.0.0' }, vulnerability: { id: semverVuln.id, severity: 'Medium', fix: { versions: ['7.5.2'] } } }] }))
-        }
-        else if (/osv-scanner\.exe$/i.test(cmd)) {
-            let out = argOut(args, '--output-file=')
-            if (args.includes('--format=json')) fs.writeFileSync(out, JSON.stringify({ results: [{ packages: [{ package: { name: 'semver', version: '7.0.0', ecosystem: 'npm' }, vulnerabilities: [semverVuln] }] }] }))
-            else fs.writeFileSync(out, '| OSV URL | CVSS | Ecosystem | Package | Version | Fixed Version | Source |\n| --- | --- | --- | --- | --- | --- | --- |\n| https://osv.dev/GHSA-c2qf-rxjj-qqgw | 5.3 | npm | semver | 7.0.0 | 7.5.2 | test/package-lock.json |\n')
-        }
-    }
-    let fakeChildOk = () => {
-        let c = new EventEmitter()
-        c.pid = 0
-        setImmediate(() => c.emit('exit', 0, null))
-        return c
-    }
-    //掃描工具(以spawn啟動, scan.mjs runTool): 有stdout/stderr串流, 串流關閉後發出close
-    let fakeToolOk = () => {
-        let c = new EventEmitter()
-        c.pid = 0
-        c.stdout = new PassThrough()
-        c.stderr = new PassThrough()
-        setImmediate(() => {
-            c.emit('exit', 0, null)
-            c.stdout.end()
-            c.stderr.end()
-            c.emit('close', 0, null)
-        })
-        return c
-    }
     let toolNameOf = (cmd) => ((/([^\\/]+)\.exe$/i.exec(cmd) || [])[1] || '').toLowerCase()
 
     let sha = (f) => (f.extract ? f.extract.sha256 : f.sha256)
@@ -120,7 +81,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
             let c = String(cmd)
             if (/(syft|grype|osv-scanner)\.exe$/i.test(c)) {
                 calls.push({ kind: 'spawnSync', cmd: c })
-                writeScanOutput(c, args)
+                writeScanOutput(c, args, cycleSpdx)
                 return { status: 0, stdout: '', stderr: '' }
             }
             return spawnSyncBak(cmd, args, opt) //netstat、netsh、npm ls等照常
@@ -147,7 +108,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
                 if (hangName === toolNameOf(c)) {
                     return spawnBak(process.execPath, [], { ...opt, env: { ...opt.env, NODE_OPTIONS: `--import=${pathToFileURL(hangTool).href}`, FAKE_HANG_PORT: String(hangPort) } })
                 }
-                writeScanOutput(c, rest[0])
+                writeScanOutput(c, rest[0], cycleSpdx)
                 return fakeToolOk()
             }
             calls.push({ kind: 'spawn', cmd: c, cwd: opt && opt.cwd })

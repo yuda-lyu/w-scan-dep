@@ -1,0 +1,37 @@
+//測試輔助(不帶.test.中綴): 以指定時區(env.TZ)起reportDateChild.mjs並取回其結果; 非同步(父行程可同時扮演本機HTTP伺服器)
+import path from 'path'
+import { spawn } from 'child_process'
+
+
+//runDateChild, tz為IANA時區名; 逾時(預設120秒)即結束子行程並reject
+export function runDateChild(tz, spec, { env = {}, timeoutMs = 120000 } = {}) {
+    return new Promise((resolve, reject) => {
+        let child = spawn(process.execPath, [path.resolve('test/tools/reportDateChild.mjs'), JSON.stringify(spec)], { env: { ...process.env, ...env, TZ: tz }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        let out = ''
+        let err = ''
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', (d) => {
+            out += d
+        })
+        child.stderr.on('data', (d) => {
+            err += d
+        })
+        let timer = setTimeout(() => {
+            child.kill()
+            reject(new Error(`reportDateChild(${tz}) timeout\n${out.slice(-2000)}\n${err.slice(-2000)}`))
+        }, timeoutMs)
+        child.on('error', (e) => {
+            clearTimeout(timer)
+            reject(e)
+        })
+        child.on('close', (code) => {
+            clearTimeout(timer)
+            let line = out.split('\n').find((v) => v.startsWith('@@RESULT@@'))
+            if (code !== 0 || !line) {
+                return reject(new Error(`reportDateChild(${tz}) exit ${code}\n${out.slice(-2000)}\n${err.slice(-2000)}`))
+            }
+            resolve(JSON.parse(line.slice('@@RESULT@@'.length)))
+        })
+    })
+}

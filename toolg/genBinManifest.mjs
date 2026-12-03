@@ -17,6 +17,7 @@ import { execFileSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import fsDownloadFileVerify from 'wsemi/src/fsDownloadFileVerify.mjs'
 import fsGetBinManifestEntry from 'wsemi/src/fsGetBinManifestEntry.mjs'
+import nowDay2str from 'wsemi/src/nowDay2str.mjs'
 
 
 //VENDORS, 各工具之廠商資產定義(只改這段): name為清單之name(執行檔名, 須同src/config.mjs之TOOLS.exeName), asset為Windows資產之名稱樣式(須恰好符合一個),
@@ -161,13 +162,6 @@ export async function genEntry(v, opt = {}) {
 }
 
 
-//localDate, 本機時區之日期YYYY-MM-DD(寫入note)
-function localDate(d) {
-    let p = (n) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
-
 //sameFile, 兩個清單項之來源與校驗值是否相同(忽略note)
 function sameFile(a, b) {
     let pick = (f) => JSON.stringify([f.name, f.url, f.sha256, f.size, f.extract || null])
@@ -178,7 +172,7 @@ function sameFile(a, b) {
 //genManifest, 產生清單物件(不寫檔): only為工具key陣列(省略為全部), tags為{ key: 版本標籤 }, cur為現有清單物件(沿用未更新之項目)
 export async function genManifest(opt = {}) {
     let { pkg, cur = null, only = null, tags = {}, log = () => {} } = opt
-    let today = opt.today || localDate(new Date())
+    let today = opt.today || nowDay2str() //寫入note之核對日期: 執行主機本地日(R-DATE-01)
     let vendors = VENDORS.filter((v) => only === null || only.includes(v.key))
     if (vendors.length === 0) {
         throw new Error(`no vendor selected, available: ${VENDORS.map((v) => v.key).join(', ')}`)

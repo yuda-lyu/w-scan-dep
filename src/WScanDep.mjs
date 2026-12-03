@@ -25,6 +25,7 @@
 //  第三參數 opt.systemName、opt.packageNotes 傳入;第三參數由「一律拒收」改為接受 opt,僅已移除之 opt.fdTools 與非一般物件之 opt 仍 reject,見 scanOpt.mjs 與 README〈報告用語〉)
 // (2026-12-02 第 795 項: opt 改經 wsemi getOptReader 讀取(只讀自有屬性、每鍵只取一次);opt 之鍵皆非嚴格鍵,故非一般物件之 opt 視為未給、不再 reject;
 //  已移除之 opt.fdTools 給了(非 undefined、null)仍 reject(dspec V6),經 getOptReader 讀;WScanDep.ensureBins(opt) 為有嚴格鍵之轉傳入口,opt 非一般物件即拒收,見 scanOpt.mjs、ensureBins.mjs 與 README〈Breaking changes〉)
+// (2026-12-04 第 846 項: 報告日期改取 wsemi nowDay2str(執行主機本地日,年份 4 位補零),自寫之格式化刪除)
 // 流程:
 //   0) 經 ensureBins 取得 syft/grype/osv-scanner/ex-sbom(清單為 bin/manifest.json,校驗 SHA-256 與大小;取不到時即中止,不待 npm install 後才發現)
 //   1) 清除 fdOut/test 上次安裝殘留,複製 package.json,寫入沿用呼叫端專案倉庫位址之 .npmrc,並 npm install --omit=dev(只裝正式相依樹;產出 package-lock.json 與 node_modules;逾時即中止;裝後驗證無 dev 套件,有即中止)
@@ -36,6 +37,7 @@
 // 回傳 'ok'(截圖失敗時亦同,由 result.json 之 exsbom.ok 辨識)。
 import { mkdir, copyFile, writeFile, access, stat, rm } from 'node:fs/promises'
 import { join, basename, dirname, resolve } from 'node:path'
+import nowDay2str from 'wsemi/src/nowDay2str.mjs'
 import { resolveLayout, assertToolsOutside } from './layout.mjs'
 import { clearNpmState, NPM_STATE, npmInstall, npmInstallTimeoutMs } from './install.mjs'
 import { npmConfigTimeoutMs, readCallerRegistry, writeRegistryNpmrc, describeRegistry, NPM_CONFIG_TIMEOUT_ENV } from './npmRegistry.mjs'
@@ -55,10 +57,6 @@ const exists = async (p) => {
     catch {
         return false
     }
-}
-const isoDate = (d) => {
-    const p = (n) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
 // 解析 fpIn:接受 package.json 檔路徑,或含 package.json 之資料夾
@@ -91,6 +89,8 @@ function serializeUpdateList(ul) {
  * 依賴套件漏洞掃描
  *
  * 經ensureBins取得syft、grype、osv-scanner、ex-sbom(依bin/manifest.json校驗SHA-256與大小，首次使用時下載並存於快取)，掃描指定專案之依賴套件，並將檢測數據、markdown報告、連鎖更新清單與ex-sbom各漏洞套件截圖輸出至指定資料夾，僅支援Windows
+ *
+ * 報告日期(result.json之date、result.md之掃描日期、待更新套件.md之產生日期)為執行主機本地時區之日曆日'YYYY-MM-DD'(不是UTC日；取自wsemi之nowDay2str)，每次掃描開始時取一次，三處相同
  *
  * 掃描範圍只算dependencies：掃描對象為網頁前後端服務或編譯出之應用程式(app)，只有dependencies所提供者(程式碼，以及這些套件所附之執行檔)會被服務或app實際使用，才算數；devDependencies之開發與建置工具不是服務，也不會包入app執行，不在範圍(其風險應由執行機自行掃描或以防毒軟體處理)。作法為隔離安裝(fdOut/test)只裝正式相依樹(npm install --omit=dev)：devDependencies及其所附之執行檔(如vite帶入之esbuild.exe)不落地、不入SBOM，syft、grype、osv-scanner、ex-sbom與待更新套件清單(updateList)皆只及正式相依樹；同時為正式套件之相依者(如vue為正式套件之對等相依，即使package.json亦列於devDependencies)照收。不提供掃描開發工具之開關。result.json之scope為'dependencies'，result.md亦寫明範圍。此範圍不受呼叫端npm設定影響(隔離安裝之子行程環境移除會使npm裝入dev套件之npm_config_include、npm_config_production、npm_config_dev、npm_config_also，不改呼叫端之process.env)，安裝後若隔離資料夾內仍有dev套件(如使用者層或全域.npmrc設了include=dev)即reject，不輸出result.*。
  *
@@ -166,8 +166,8 @@ async function WScanDep(fpIn, fdOut, opt) {
     const scanTimeouts = scanTimeoutsMs()
 
     const log = (m) => console.log(m)
-    const now = new Date()
-    const date = isoDate(now)
+    // 報告日期:執行主機本地之日曆日 'YYYY-MM-DD'(R-DATE-01)
+    const date = nowDay2str()
 
     const pkgJson = await resolvePackageJson(fpIn)
     const layout = resolveLayout(fdOut)

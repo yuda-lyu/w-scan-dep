@@ -230,3 +230,10 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 - **新增測試埠前先 Grep 全測試目錄之 8900～9100**：8997（`api-installScope`）、8998（`api-wsdEntry`）、8999（`api-installScopeEnv`）皆已被他檔占用，`--parallel` 下會撞；本輪取 9001。
 - **修前紅之分類**：`unit-exsbom` 7 案紅（1 案預設逾時 10000≠20000、6 案新匯出缺實作為 TypeError，屬「缺實作」非行為差異）、`WScanDep.test.mjs` 2 案紅（暫時逾時被作廢——同一堆疊；一律逾時之查詢次數 2≠3）、`api-exsbomPort` 樹狀收尾 1 案紅（detached 孫行程殘留）；「兩個同時執行」原案與「一律逾時」案之「無殘留 PID」斷言於修前為綠（產品原已收尾）——以變異 M8（`finally` 不收尾）證其鑑別力，不宣稱修前紅。
 - **變異跑器（`stopChild`／`finally` 類）會留下真實 ex-sbom**：M8（`finally` 不收尾）使 mocha 因孤兒行程無法結束而掛至逾時（5 分鐘）；跑器以 `tasklist` 之 PID 差集收回本次新增之 ex-sbom（不以映像名全殺，免波及他人），並以雜湊回驗還原。
+
+## 日期改取 wsemi `nowDay2str`（2026-12-04，任務 20261203194800 rwsd，排程第 846 項）
+
+- **「取今日」之測試要三樣**：①時區用子行程 `env.TZ`，並回報一月與七月之 `getTimezoneOffset`；②時刻須含夏令時間之跨日點與當地午夜前後——只用冬令且距午夜數小時之時刻，「忽略夏令」與「偏移算錯數小時」之錯誤實作全綠（外審指出，實測洛杉磯固定 −8 於原三個現代時刻與正確值相同）；③接線（把 wsemi 函數換成替身）——否則「自寫但補零」全綠。
+- **模擬執行中跨午夜**：子行程在第一則特定 log 出現時把固定時刻加一日，之後若重取「今日」即得次日；不需加案例、不靠延時。
+- **替換全域 `Date` 之寫法**：用函數形式並令 `prototype` 為原 `Date.prototype`（`Reflect.construct`），既有之 `Date` 實例仍通過 `instanceof`；只固定「無引數之 `new Date()`」，`Date.now` 保持真實，逾時與鎖不受影響。
+- **離線驗打包版（UMD）時快取之版面**：`W_BIN_CACHE` 指定者為 `<快取>/w-scan-dep/<sha256>/`，套件預設快取為 `<套件根>/bin-cache/<sha256>/`（無套件名一層），不可直接把 `W_BIN_CACHE` 指向本庫 `bin-cache/`。

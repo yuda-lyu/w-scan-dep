@@ -20,6 +20,7 @@
 | R-PATHIN-01 | 「路徑是否位於某資料夾內」一律用 wsemi `isPathInside`,不自寫分段或字串前綴比對;基準夾本身亦算在內者另加同一路徑判定(排程第 737 項) | 本檔 |
 | R-PLAINOBJ-01 | 「是否為一般物件」(dspec 表 O1、§4 V4)一律用 wsemi `isPlainObj`,不自寫判型(排程第 789 項,2026-12-01) | 本檔 |
 | R-OPT-READER-01 | `WScanDep` 與 `WScanDep.ensureBins` 之 `opt` 一律經 wsemi `getOptReader` 讀取(dspec §4 V4 丙):只讀自有屬性、每鍵一次;`WScanDep` 之鍵皆一般之鍵,故非一般物件之 `opt` 視為未給,已移除之 `fdTools` 給了即拒(V6);`ensureBins` 轉傳下游之嚴格鍵,故非一般物件或不可讀之 `opt` 拒收(排程第 795 項,2026-12-02;sd795b 依主控裁定恢復 V6 並增 `ensureBins`) | 本檔 |
+| R-DATE-01 | 「今日」之日期字串一律取自 wsemi `nowDay2str`(執行主機本地日 `YYYY-MM-DD`,非 UTC 日),不自寫曆法與格式化;每次掃描(或每次產生清單)取一次(排程第 846 項,使用者 2026-12-03 裁示,2026-12-04 任務 20261203194800 rwsd) | 本檔 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
 
@@ -619,3 +620,47 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 - **debug 警告之去重表與 wsemi 共用**(上限 256 筆,滿了即不再警告):`systemName`、`packageNotes` 之警告受其限;`resetWarned()` 亦重設 wsemi 之整張表(僅供測試).
 - `info.key` 於「未宣告之鍵」為 `'*'`(`getOptReader` 無對應之詞彙).
 - 說明項之 `body`、`heading` 讀法(`readOnce`)不屬本規則,見 R-PLAINOBJ-01〈已知限制〉.
+
+## R-DATE-01 「今日」之日期:取自 wsemi,不自寫曆法與格式化
+
+來源:排程第 846 項(使用者 2026-12-03 裁示:日期處理優先用 wsemi 之日期函數,不在各套件自寫曆法運算;dayjs 由 wsemi 統一提供、本套件不另宣告),任務 20261203194800 之 rwsd(2026-12-04).
+
+### 規則(程式碼須長成什麼樣)
+
+1. 取「今日」之日期字串一律呼叫 wsemi `nowDay2str()`(`'YYYY-MM-DD'`,年份 4 位補零),不以 `getFullYear`／`getMonth`／`getDate`／`padStart` 或 `toISOString().slice` 自組.
+2. 時區語意:**執行主機本地時區之日曆日**(不是 UTC 日、不固定任何時區)——報告之掃描日期、產生日期與清單 note 之核對日期皆為操作者所見之日,依主機時區為預期行為.
+3. 一次執行只取一次:每次掃描(或每次 `genManifest`)取得後沿用,多個輸出不得各自重取(執行中跨午夜時各輸出仍一致).
+4. `package.json` 不宣告 `dayjs`(由 wsemi 提供);`src`、`toolg` 不直接匯入 `dayjs`.打包時 `dayjs` 隨 wsemi 內嵌於 UMD(`gDistRollup.mjs` 不列 external).
+5. 不屬本規則:機器紀錄之時戳用內建 `toISOString()`(UTC、帶 Z),期限與經過時間用 `Date.now()`——非曆法運算.
+
+### 語意(與改前之自寫版)
+
+改前 `src/WScanDep.mjs` 之 `isoDate` 與 `toolg/genBinManifest.mjs` 之 `localDate`(本機年月日,月日補零、年份不補零).現代年份逐字相同(時區、夏令、午夜前後);唯一可達差異:年份 < 1000 時改為補零 4 位(如 `50-03-04` → `0050-03-04`).年份為負或時鐘無效時兩版之字串亦不同(`-50-…`／`0-50-…`、`NaN-NaN-NaN`／`Invalid Date`),無引數之 `new Date()` 取不到此類值,不處理.
+
+### 盤點指令與站點全集
+
+| 盤點指令(可重跑) | 預期 | 判準 |
+| --- | --- | --- |
+| Grep `getFullYear|getMonth\(|getDate\(|padStart\(2` 於 `src/`、`toolg/` | 0 命中 | 已套 |
+| Grep `from\s+['"]dayjs` 於 `src/`、`toolg/`;`package.json` 之 dependencies／devDependencies | 0 命中;無 `dayjs` | 已套 |
+| Grep `new Date\(|Date\.now\(` 於 `src/`、`toolg/` | 只有 `src/exsbom.mjs` 之 `stopChild` 期限、`ex-sbom.log` 之分隔標頭(`toISOString`)、就緒期限 | 刻意不套(規則 5) |
+
+| 站點 | 改前 | 改後 |
+| --- | --- | --- |
+| `src/WScanDep.mjs` 報告日期(`result.json` 之 `date`、`result.md`、`待更新套件.md`) | 自寫 `isoDate(new Date())` | `nowDay2str()`(函數開頭取一次) |
+| `toolg/genBinManifest.mjs` `genManifest` 之 `today` 預設(寫入清單 note) | 自寫 `localDate(new Date())` | `opt.today || nowDay2str()` |
+
+### 對應測試
+
+| 測試 | 內容 |
+| --- | --- |
+| `test/api-reportDate.test.mjs` | 三時區(Asia/Taipei、America/Los_Angeles、UTC)子行程 `env.TZ`,核對一月與七月之 `getTimezoneOffset`;7 個時刻(跨月、跨年、閏日、洛杉磯夏令 00:30、台北午夜前後一分鐘、0050 年);取得日期後模擬跨午夜;三個輸出同為本地日.接線案:`nowDay2str` 換成替身,三個輸出皆為其回傳值.子行程之 npm 設定與本機隔離.另有鑑別前提案 |
+| `test/unit-genBinManifest.test.mjs`(R-DATE-01 兩案) | 兩時區;`today` 未給、`''`、`null`、給定;首則 log 後模擬跨午夜,四項 note 同日;接線案 |
+| 替身與子行程 | `test/tools/reportDateChild.mjs`、`test/tools/runDateChild.mjs`、`test/tools/wsdStubs.mjs`(掃描工具替身,`api-wsdEntry` 共用) |
+
+執行:`npx mocha --no-parallel "test/api-reportDate.test.mjs" "test/unit-genBinManifest.test.mjs" --timeout 180000`(約 2 分).
+
+### 已知限制
+
+- `nowDay2str` 用共用之 `dayjs`:深層匯入 `src/WScanDep.mjs` 之使用端若於同一行程對同一份 `dayjs` 裝了改寫 `format` 之外掛,日期字串受其影響(套件進入點 UMD 內嵌自己之 `dayjs`,不受影響).
+- `genEntry` 單獨呼叫而未給 `opt.today` 時 note 寫 `(undefined)`(改前即如此;本套件內只經 `genManifest` 呼叫,其必給).
