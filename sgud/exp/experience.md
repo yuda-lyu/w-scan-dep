@@ -235,5 +235,13 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 
 - **「取今日」之測試要三樣**：①時區用子行程 `env.TZ`，並回報一月與七月之 `getTimezoneOffset`；②時刻須含夏令時間之跨日點與當地午夜前後——只用冬令且距午夜數小時之時刻，「忽略夏令」與「偏移算錯數小時」之錯誤實作全綠（外審指出，實測洛杉磯固定 −8 於原三個現代時刻與正確值相同）；③接線（把 wsemi 函數換成替身）——否則「自寫但補零」全綠。
 - **模擬執行中跨午夜**：子行程在第一則特定 log 出現時把固定時刻加一日，之後若重取「今日」即得次日；不需加案例、不靠延時。
-- **替換全域 `Date` 之寫法**：用函數形式並令 `prototype` 為原 `Date.prototype`（`Reflect.construct`），既有之 `Date` 實例仍通過 `instanceof`；只固定「無引數之 `new Date()`」，`Date.now` 保持真實，逾時與鎖不受影響。
+- **替換全域 `Date` 之寫法**：用函數形式並令 `prototype` 為原 `Date.prototype`（`Reflect.construct`），既有之 `Date` 實例仍通過 `instanceof`。（原句「只固定無引數之 `new Date()`、`Date.now` 保持真實」已於第 877 項更正，見下節。）
 - **離線驗打包版（UMD）時快取之版面**：`W_BIN_CACHE` 指定者為 `<快取>/w-scan-dep/<sha256>/`，套件預設快取為 `<套件根>/bin-cache/<sha256>/`（無套件名一層），不可直接把 `W_BIN_CACHE` 指向本庫 `bin-cache/`。
+
+## wsemi 1.9.99 升版與假時鐘（2026-12-04，任務 20261204081425 sd877，排程第 877 項）
+
+- **假時鐘只換建構子，相依換了取「現在」之方式即失效**：wsemi 1.9.98 起 `nowDay2str` 以 `Date.now()` 取現在（原經 `dayjs`，即 `new Date()`），本庫 `FakeDate` 只假冒建構子、`now` 沿用真實，R-DATE-01 之 4 案轉紅（現實日期取代固定時刻）。固定「現在」之工具須同時涵蓋 `new Date()`、`Date()`、`Date.now()`，並自檢三者（R-FAKECLOCK-01），不依賴被測函數目前用哪一個。
+- **`node:test` 之 `mock.timers`（`apis: ['Date']`）拒收負值時刻**（1970 年前，`ERR_INVALID_ARG_VALUE`；Node v24.22.1 實測），有 0050 年案之假時鐘不能改用之。
+- **凍結 vs 前進**：固定之「現在」依真實經過時間前進，期限迴圈（wsemi 鎖等待、`stopChild` 之 `Date.now()` 期限，皆以 `end = Date.now() + ms` 形式寫成）照常到期；若凍結 `Date.now`，走到這類迴圈即永不到期（讀碼推得）。代價：午夜**前**之固定時刻須留餘裕（前 1 分鐘改前 10 分鐘），跨行程鎖之過期判定（假「現在」對鎖檔真實修改時間）不準。
+- **假時鐘之自檢要防「靜默通過」**（外審指出，皆以變異實證修前存活）：①自檢值經 JSON 傳回，`NaN` 變 `null`，而 `null >= 0 && null < 60` 為真——先驗 `Number.isInteger`；②「已推進一日」之旗標不可在呼叫推進函數前就設 `true`，要由推進函數回報實際差值；③「仍前進」以撥早起點錨點驗（決定性，且兼抓兩倍速與個別入口停住），不靠忙等；④自檢放在唯一之啟動輔助（`runDateChild`）內，不在各測試檔各寫一份（接線案原本漏斷言）。
+- **升版核對以原始碼閉包比對**：取 `npm pack wsemi@<舊版>`，自本庫實際匯入之 wsemi 檔展開相對 `import`，比對「相同／只改註解／有程式改動」（以 babel AST 去註解與位置）；本次 66 檔中只 3 檔有程式改動、新增 1 檔。`w-package-tools`（內附自己之 `wsemip.umd.js`）與 `w-playwright`（打包檔不 `require('wsemi')`）不受頂層 wsemi 升版影響。

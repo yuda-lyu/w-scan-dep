@@ -21,6 +21,7 @@
 | R-PLAINOBJ-01 | 「是否為一般物件」(dspec 表 O1、§4 V4)一律用 wsemi `isPlainObj`,不自寫判型(排程第 789 項,2026-12-01) | 本檔 |
 | R-OPT-READER-01 | `WScanDep` 與 `WScanDep.ensureBins` 之 `opt` 一律經 wsemi `getOptReader` 讀取(dspec §4 V4 丙):只讀自有屬性、每鍵一次;`WScanDep` 之鍵皆一般之鍵,故非一般物件之 `opt` 視為未給,已移除之 `fdTools` 給了即拒(V6);`ensureBins` 轉傳下游之嚴格鍵,故非一般物件或不可讀之 `opt` 拒收(排程第 795 項,2026-12-02;sd795b 依主控裁定恢復 V6 並增 `ensureBins`) | 本檔 |
 | R-DATE-01 | 「今日」之日期字串一律取自 wsemi `nowDay2str`(執行主機本地日 `YYYY-MM-DD`,非 UTC 日),不自寫曆法與格式化;每次掃描(或每次產生清單)取一次(排程第 846 項,使用者 2026-12-03 裁示,2026-12-04 任務 20261203194800 rwsd) | 本檔 |
+| R-FAKECLOCK-01 | 假冒「現在」之測試工具,無引數之 `new Date()`、`Date()`、`Date.now()` 同取一個來源、依真實經過時間前進,並自檢(排程第 877 項,2026-12-04 任務 20261204081425 sd877) | 本檔 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
 
@@ -630,12 +631,14 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 1. 取「今日」之日期字串一律呼叫 wsemi `nowDay2str()`(`'YYYY-MM-DD'`,年份 4 位補零),不以 `getFullYear`／`getMonth`／`getDate`／`padStart` 或 `toISOString().slice` 自組.
 2. 時區語意:**執行主機本地時區之日曆日**(不是 UTC 日、不固定任何時區)——報告之掃描日期、產生日期與清單 note 之核對日期皆為操作者所見之日,依主機時區為預期行為.
 3. 一次執行只取一次:每次掃描(或每次 `genManifest`)取得後沿用,多個輸出不得各自重取(執行中跨午夜時各輸出仍一致).
-4. `package.json` 不宣告 `dayjs`(由 wsemi 提供);`src`、`toolg` 不直接匯入 `dayjs`.打包時 `dayjs` 隨 wsemi 內嵌於 UMD(`gDistRollup.mjs` 不列 external).
+4. `package.json` 不宣告 `dayjs`;`src`、`toolg` 不直接匯入 `dayjs`.wsemi 1.9.98 起 `nowDay2str` 不經 `dayjs`,本套件之 UMD 不再內嵌之(2026-12-04 以 `^1.9.99` 重建後之 sourcemap 來源清單已無 `dayjs`).
 5. 不屬本規則:機器紀錄之時戳用內建 `toISOString()`(UTC、帶 Z),期限與經過時間用 `Date.now()`——非曆法運算.
 
 ### 語意(與改前之自寫版)
 
-改前 `src/WScanDep.mjs` 之 `isoDate` 與 `toolg/genBinManifest.mjs` 之 `localDate`(本機年月日,月日補零、年份不補零).現代年份逐字相同(時區、夏令、午夜前後);唯一可達差異:年份 < 1000 時改為補零 4 位(如 `50-03-04` → `0050-03-04`).年份為負或時鐘無效時兩版之字串亦不同(`-50-…`／`0-50-…`、`NaN-NaN-NaN`／`Invalid Date`),無引數之 `new Date()` 取不到此類值,不處理.
+改前 `src/WScanDep.mjs` 之 `isoDate` 與 `toolg/genBinManifest.mjs` 之 `localDate`(本機年月日,月日補零、年份不補零).現代年份逐字相同(時區、夏令、午夜前後);唯一可達差異:年份 < 1000 時改為補零 4 位(如 `50-03-04` → `0050-03-04`).
+
+現況(wsemi `^1.9.99`,2026-12-04):「現在」取自 `Date.now()`(1.9.98 起;之前經 `dayjs`,即 `new Date()`);年份超出 0000～9999 或時鐘無效時回 `''`(實測;不拋錯).一般環境之結果不變.
 
 ### 盤點指令與站點全集
 
@@ -654,13 +657,47 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 | 測試 | 內容 |
 | --- | --- |
-| `test/api-reportDate.test.mjs` | 三時區(Asia/Taipei、America/Los_Angeles、UTC)子行程 `env.TZ`,核對一月與七月之 `getTimezoneOffset`;7 個時刻(跨月、跨年、閏日、洛杉磯夏令 00:30、台北午夜前後一分鐘、0050 年);取得日期後模擬跨午夜;三個輸出同為本地日.接線案:`nowDay2str` 換成替身,三個輸出皆為其回傳值.子行程之 npm 設定與本機隔離.另有鑑別前提案 |
-| `test/unit-genBinManifest.test.mjs`(R-DATE-01 兩案) | 兩時區;`today` 未給、`''`、`null`、給定;首則 log 後模擬跨午夜,四項 note 同日;接線案 |
+| `test/api-reportDate.test.mjs` | 三時區(Asia/Taipei、America/Los_Angeles、UTC)子行程 `env.TZ`,核對一月與七月之 `getTimezoneOffset` 與假時鐘自檢(R-FAKECLOCK-01);7 個時刻(跨月、跨年、閏日、洛杉磯夏令 00:30、台北午夜前十分鐘與後一分鐘、0050 年);取得日期後模擬跨午夜;三個輸出同為本地日.接線案:`nowDay2str` 換成替身,三個輸出皆為其回傳值.子行程之 npm 設定與本機隔離.另有鑑別前提案 |
+| `test/unit-genBinManifest.test.mjs`(R-DATE-01 兩案) | 兩時區;`today` 未給、`''`、`null`、給定;首則 log 後模擬跨午夜,四項 note 同日;假時鐘自檢;接線案 |
 | 替身與子行程 | `test/tools/reportDateChild.mjs`、`test/tools/runDateChild.mjs`、`test/tools/wsdStubs.mjs`(掃描工具替身,`api-wsdEntry` 共用) |
 
 執行:`npx mocha --no-parallel "test/api-reportDate.test.mjs" "test/unit-genBinManifest.test.mjs" --timeout 180000`(約 2 分).
 
 ### 已知限制
 
-- `nowDay2str` 用共用之 `dayjs`:深層匯入 `src/WScanDep.mjs` 之使用端若於同一行程對同一份 `dayjs` 裝了改寫 `format` 之外掛,日期字串受其影響(套件進入點 UMD 內嵌自己之 `dayjs`,不受影響).
+- 時鐘無效或年份超出 0000～9999 時 `nowDay2str` 回 `''`,本套件不另檢查,三個輸出之日期欄為空字串(實務上取不到此類時鐘).
 - `genEntry` 單獨呼叫而未給 `opt.today` 時 note 寫 `(undefined)`(改前即如此;本套件內只經 `genManifest` 呼叫,其必給).
+
+〔變更紀錄〕2026-12-04 排程第 877 項(wsemi `^1.9.99`):原限制「`dayjs` 之改寫 `format` 外掛影響日期字串」已不成立(1.9.98 起不經 `dayjs`;以對 `dayjs` 裝改寫 `format` 之外掛實測,`nowDay2str` 不變).
+
+## R-FAKECLOCK-01 假冒「現在」之測試:所有「現在」來源同取一處
+
+來源:排程第 877 項(2026-12-04,任務 20261204081425 sd877).wsemi 1.9.98 起 `nowDay2str` 以 `Date.now()` 取現在(原經 `new Date()`),只換 `Date` 建構子之假時鐘即不再假冒「現在」,R-DATE-01 之 4 案轉紅.被測函數用哪一個取現在屬相依之內部實作,假時鐘不得依賴之.
+
+### 規則(測試工具須長成什麼樣)
+
+1. 固定「現在」時,無引數之 `new Date()`、無 `new` 之 `Date()` 與 `Date.now()` 三者同取一個來源.
+2. 固定之「現在」依真實經過時間前進,不凍結:本行程內以 `Date.now()` 計經過時間之期限(`src/exsbom.mjs` 之期限迴圈、wsemi 之鎖等待)照常到期,凍結則永不到期.跨行程鎖之過期判定另以鎖檔之真實修改時間相較(wsemi `fsEnsureBinsCore`),假日期下不準:用假時鐘之子行程須各用自己之快取、不爭鎖.
+3. 工具自檢:三個來源於固定後、及視同經過 5 秒後,與固定時刻相差之整秒各在容許範圍(整數,非整數即不符);由唯一之啟動輔助 `test/tools/runDateChild.mjs` 核對,不符即 reject(用到它之各案一併涵蓋,含接線案).不靠被測函數目前用哪一個取現在來保證鑑別力.
+4. 模擬跨午夜者回報「現在」是否確已進一日(`advanced`),不只回報回呼被呼叫.
+5. 固定之時刻在當地午夜**之前**者留 10 分鐘以上餘裕(假時鐘前進,餘裕須大於取日前可能之停頓).
+6. 不涵蓋 `performance.now`／`performance.timeOrigin` 與無引數之 `Intl.DateTimeFormat#format`(本套件之產品碼目前不以之取日期);被測物改用它們時須另擴充.
+7. 需固定到 1970 年前者不可用 `node:test` 之 `mock.timers`(Node v24.22.1 拒收負值時刻,實測);不需者可用.
+
+### 盤點指令與站點全集
+
+| 盤點指令(可重跑) | 預期 | 判準 |
+| --- | --- | --- |
+| Grep `globalThis\.Date|global\.Date|Date\.now\s*=|\.now\s*=|mock\.timers\.enable|useFakeTimers|setSystemTime|registerHooks` 於 `test/`(排除 `test/output/`) | `test/tools/reportDateChild.mjs`(`globalThis.Date = FakeDate`、`FakeDate.now`、`registerHooks` 接線替身);`test/tools/layoutWiringChild.mjs`(`registerHooks`);`test/unit-exsbom.test.mjs`(`mock.timers.enable`) | 見下表 |
+
+| 站點 | 假冒之物 | 判定 |
+| --- | --- | --- |
+| `test/tools/reportDateChild.mjs` `FakeDate`(子行程;`api-reportDate`、`unit-genBinManifest` 經 `test/tools/runDateChild.mjs` 起,後者核對自檢) | 「現在」(日曆日) | 已套(規則 1～5;2026-12-04 修:原只換建構子) |
+| `test/unit-exsbom.test.mjs` `mock.timers.enable({ apis: ['setTimeout'] })` | 只有 `setTimeout`(重試間隔),不假冒「現在」 | 刻意不套(不涉 `Date`) |
+| `registerHooks`(`reportDateChild.mjs` 之 `stubDay`;`layoutWiringChild.mjs`) | 換掉 `nowDay2str`／`isPathInside` 模組(接線案),非時鐘 | 不適用 |
+
+### 對應測試與變異
+
+`npx mocha --no-parallel "test/api-reportDate.test.mjs" "test/unit-genBinManifest.test.mjs" --timeout 180000`.
+
+變異(2026-12-04,最終碼 10 個皆被抓到,對照組 7/0;各使 6 案紅,另 1 案為不起子程序之前提案):拿掉 `Date.now` 之覆寫、無 `new` 之 `Date()` 回真實時鐘、無引數 `new Date()` 不假冒、假時鐘凍結、起點不記錨點、只換建構子(修前形態)、`nextDay` 不推進、`Date()` 回不可解析字串、只有 `new Date()` 停在起點、兩倍速.另以產品變異確認「一次執行只取一次日期」仍抓得到(清單各項重取、更新清單另取一次).

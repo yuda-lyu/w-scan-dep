@@ -17,8 +17,9 @@ describe(`WScanDep report date (R-DATE-01)`, function() {
     let mirror = path.join(fdt, 'mirror')
 
     //跨月(UTC 03-01 23:30)、跨年(UTC 12-31 20:00)、閏日(UTC 02-29 03:00): 本地日與UTC日不同之時刻;
-    //07-01 07:30: 洛杉磯夏令時間之00:30(忽略夏令即成06-30); 05-31 15:59與16:01: 台北午夜前後一分鐘; 0050年: 年份補零
-    let instants = ['2026-03-01T23:30:00Z', '2026-12-31T20:00:00Z', '2028-02-29T03:00:00Z', '2026-07-01T07:30:00Z', '2026-05-31T15:59:00Z', '2026-05-31T16:01:00Z', '0050-03-04T12:00:00Z']
+    //07-01 07:30: 洛杉磯夏令時間之00:30(忽略夏令即成06-30); 05-31 15:50與16:01: 台北午夜前十分鐘與後一分鐘(假時鐘依真實時間前進, 午夜前留餘裕);
+    //0050年: 年份補零
+    let instants = ['2026-03-01T23:30:00Z', '2026-12-31T20:00:00Z', '2028-02-29T03:00:00Z', '2026-07-01T07:30:00Z', '2026-05-31T15:50:00Z', '2026-05-31T16:01:00Z', '0050-03-04T12:00:00Z']
     //offsets: 一月與七月之getTimezoneOffset()
     let zones = [
         { tz: 'Asia/Taipei', offsets: [-480, -480], days: ['2026-03-02', '2027-01-01', '2028-02-29', '2026-07-01', '2026-05-31', '2026-06-01', '0050-03-04'] },
@@ -51,7 +52,7 @@ describe(`WScanDep report date (R-DATE-01)`, function() {
     zones.forEach((z, k) => {
         it(`should write the local calendar date of the host (${z.tz}), taken once per scan, as YYYY-MM-DD into result.json, result.md and the update list (R-DATE-01)`, async function() {
             let got = await run(z.tz, `z${k}`, { instants })
-            //env.TZ確已生效(否則下列斷言不能區分本地日與UTC日、有無夏令)
+            //env.TZ確已生效(否則下列斷言不能區分本地日與UTC日、有無夏令); 假時鐘確已生效由runDateChild核對
             assert.strict.deepStrictEqual(got.offsets, z.offsets)
             assert.strict.deepStrictEqual(got.results, z.days.map((d) => ({ r: 'ok', advanced: true, json: d, md: d, up: d })))
         })

@@ -1,6 +1,11 @@
 //測試輔助(不帶.test.中綴): api-reportDate與unit-genBinManifest之子行程(R-DATE-01)。時區由父行程以env.TZ指定;
-//本行程把「無引數之new Date()」固定為指定時刻(Date.now照舊, 逾時與鎖之等候不受影響), 結果以「@@RESULT@@<JSON>」一行輸出:
-//{ offsets: [2026-01-15與2026-07-15之getTimezoneOffset()](供父行程核對env.TZ確已生效), results: [...] }
+//本行程之「現在」自指定時刻起算並依真實經過時間前進; 無引數之new Date()、Date()與Date.now()同取此一來源
+//(wsemi 1.9.98起nowDay2str以Date.now()取現在, 只換Date建構子之假時鐘即失效); 不涵蓋performance.now與無引數之Intl.DateTimeFormat#format。
+//前進之目的: 本行程內以Date.now()計經過時間之期限照常到期。跨行程鎖之過期判定另以鎖檔之真實修改時間相較, 假日期下不準——
+//本輔助之各次執行各用自己之快取、不爭鎖。node:test之mock.timers不用: 其拒收1970年前之時刻(本檔須固定到0050年)。
+//結果以「@@RESULT@@<JSON>」一行輸出:
+//{ offsets: [2026-01-15與2026-07-15之getTimezoneOffset()](供父行程核對env.TZ確已生效),
+//  clock: { at0, at5 }(三個「現在」來源與固定時刻相差之整秒, at5為視同經過5秒後; runDateChild據以核對假時鐘確已生效), results: [...] }
 //模擬執行中跨午夜: 取得日期之後(wsd為首個[tools]訊息、gen為首則log)固定時刻再進一日, 之後若另取「今日」即得次日; 結果之advanced標明確已推進
 //用法: node reportDateChild.mjs <JSON>
 //  wsd模式 { mode: 'wsd', entry: 假套件根之src/WScanDep.mjs, fpIn, fdOut, spdx: syft假SBOM檔, instants: [ISO時刻] }
@@ -16,15 +21,18 @@ import { writeScanOutput, fakeChildOk, fakeToolOk } from './wsdStubs.mjs'
 
 
 let RealDate = Date
-let fixed = null
+let base = null //固定之「現在」起點; null時用真實時鐘
+let anchor = 0 //設定起點當下之真實時刻
+let nowMs = () => (base === null ? RealDate.now() : base + (RealDate.now() - anchor))
 function FakeDate(...a) {
     if (!new.target) {
-        return RealDate()
+        return new RealDate(nowMs()).toString()
     }
-    return Reflect.construct(RealDate, a.length === 0 && fixed !== null ? [fixed] : a, new.target)
+    return Reflect.construct(RealDate, a.length === 0 ? [nowMs()] : a, new.target)
 }
 FakeDate.prototype = RealDate.prototype //使instanceof與既有之Date實例相容
-Object.setPrototypeOf(FakeDate, RealDate) //now、UTC、parse取自原Date
+Object.setPrototypeOf(FakeDate, RealDate) //UTC、parse取自原Date
+FakeDate.now = nowMs //自有屬性, 蓋掉繼承之真實now
 globalThis.Date = FakeDate
 
 let setInstant = (s) => {
@@ -32,10 +40,26 @@ let setInstant = (s) => {
     if (!Number.isFinite(t)) {
         throw new Error(`invalid instant: ${s}`)
     }
-    fixed = t
+    base = t
+    anchor = RealDate.now()
 }
+//nextDay, 回傳「現在」(經假冒之Date.now讀)是否確已進一日
 let nextDay = () => {
-    fixed += 24 * 60 * 60 * 1000
+    let before = Date.now()
+    base += 24 * 60 * 60 * 1000
+    return Date.now() - before >= 24 * 60 * 60 * 1000
+}
+//假時鐘自檢: 固定於一時刻後讀三個「現在」來源(at0), 把起點之真實錨點撥早5秒(視同經過5秒)再讀(at5), 各為與該時刻相差之整秒; 完畢即復為真實時鐘
+let probeClock = () => {
+    let s = '2001-02-03T04:05:06Z'
+    let t = RealDate.parse(s)
+    let read = () => [new Date().getTime(), Date.now(), RealDate.parse(Date())].map((x) => Math.floor((x - t) / 1000))
+    setInstant(s)
+    let at0 = read()
+    anchor -= 5000
+    let at5 = read()
+    base = null
+    return { at0, at5 }
 }
 
 async function runWsd(o) {
@@ -65,8 +89,7 @@ async function runWsd(o) {
     let advanced = true
     console.log = (...a) => {
         if (!advanced && String(a[0]).startsWith('[tools]')) {
-            advanced = true
-            nextDay()
+            advanced = nextDay()
         }
         logBak(...a)
     }
@@ -99,8 +122,9 @@ async function runGen(o) {
         fs.mkdirSync(workDir, { recursive: true })
         let advanced = false
         let log = () => {
-            advanced = true
-            nextDay()
+            if (!advanced) {
+                advanced = nextDay()
+            }
         }
         let opt = { pkg: 'w-scan-dep', api: o.api, workDir, log }
         if ('today' in c) {
@@ -126,5 +150,6 @@ if (o.stubDay !== undefined) {
     })
 }
 let offsets = [0, 6].map((m) => new RealDate(RealDate.UTC(2026, m, 15)).getTimezoneOffset())
+let clock = probeClock()
 let results = o.mode === 'wsd' ? await runWsd(o) : await runGen(o)
-process.stdout.write(`\n@@RESULT@@${JSON.stringify({ offsets, results })}\n`)
+process.stdout.write(`\n@@RESULT@@${JSON.stringify({ offsets, clock, results })}\n`)
