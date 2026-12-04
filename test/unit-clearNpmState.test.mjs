@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { spawn } from 'child_process'
 import { clearNpmState } from '../src/install.mjs'
+import { danglingJunction, withNoopRm } from './tools/danglingLink.mjs'
 
 
 //建議w-scan-dep修正.md 三:npm install 之前清空 testDir 之 package-lock.json 與 node_modules,
@@ -46,6 +47,12 @@ describe('clearNpmState', function() {
     it('首次掃描(無殘留)不報錯', async function() {
         await clearNpmState(root)
         assert.strict.deepEqual(fs.readdirSync(root), [])
+    })
+
+    //刪後回驗以連結本身判定(wsemi fsExists): 刪除未生效而殘留指向不存在目標之連結, 不得視為已清除(跟進連結之判定會回「不存在」)
+    it('刪除未生效而殘留懸空連結時,回驗判為仍存在而拋錯', async function() {
+        danglingJunction(path.join(root, 'node_modules'))
+        await withNoopRm(() => assert.rejects(clearNpmState(root), /清除上次安裝殘留後仍存在:.*node_modules/))
     })
 
     it('node_modules 被占用無法刪除時拋錯並說明,不視為已清除', async function() {

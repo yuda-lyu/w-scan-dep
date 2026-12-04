@@ -21,6 +21,9 @@ describe('proc', function() {
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '0.5' }), 500)
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '1e3' }), 1000000)
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '2147483' }), 2147483000)
+            //數字之認定同 wsemi isenum(十進位寫法, 可帶正號、前後空白)
+            assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '+5' }), 5000)
+            assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: ' 5 ' }), 5000)
         })
 
         it('非正數、非十進位數字、不足 1 毫秒或超過計時器上限(2147483 秒)即拋錯, 訊息含變數名與原值', function() {
@@ -47,6 +50,25 @@ describe('proc', function() {
         it('within: 先解決者回 true, 到期回 false', async function() {
             assert.strict.strictEqual(await within(Promise.resolve(1), 60000), true)
             assert.strict.strictEqual(await within(new Promise(() => {}), 20), false)
+        })
+
+        //時限取自環境變數之秒數乘 1000, 可帶小數(如 1.001 秒 → 1000.9999999999999 毫秒), 不得因非整數而拋錯
+        it('within: 毫秒為小數(含 timeoutMsFromEnv 之浮點結果)照常運作', async function() {
+            let ms = timeoutMsFromEnv('W_X', 600, { W_X: '1.001' })
+            assert.strict.ok(!Number.isInteger(ms), `前提: ${ms} 應為小數`)
+            assert.strict.strictEqual(await within(Promise.resolve(1), ms), true)
+            assert.strict.strictEqual(await within(new Promise(() => {}), 20.5), false)
+        })
+
+        //無效之毫秒同 setTimeout 視為 1 毫秒(到期回 false), 不拋錯: 拋錯會使 waitChild 不結束子行程即離開
+        it('within: 超出計時器範圍或非數字之毫秒不拋錯, 到期回 false', async function() {
+            for (let ms of [Infinity, NaN, undefined, -1, 2147483648]) {
+                assert.strict.strictEqual(await within(new Promise(() => {}), ms), false, String(ms))
+            }
+        })
+
+        it('within: p 自身之 rejection 原樣傳出(不當成逾時)', async function() {
+            await assert.rejects(within(Promise.reject(new Error('mine')), 60000), /^Error: mine$/)
         })
 
         it('within 與 runTool 於先解決時清除計時器(不拖住呼叫端結束)', async function() {

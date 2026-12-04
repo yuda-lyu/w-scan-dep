@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { npmInstallEnv, assertDependenciesOnly, NPM_DEV_OVERRIDE_ENV } from '../src/install.mjs'
 import { withEnv } from './tools/fakeBins.mjs'
+import { danglingJunction } from './tools/danglingLink.mjs'
 
 
 //建議w-scan-dep調整.md(Gitea #27)之主控裁定(run02): result.json 之 scope: 'dependencies' 必須為真, 呼叫端 npm 設定不得使範圍失真
@@ -103,6 +104,15 @@ describe('assertDependenciesOnly (post-install scope check, fail-closed)', funct
         let err = await errOf(d)
         assert.strict.ok(err instanceof Error)
         assert.strict.match(err.message, /裝入了 devDependencies 套件\(c\)/)
+    })
+
+    //落地之判定以路徑上之項目本身(wsemi fsExists): dev 套件路徑上為指向不存在目標之連結亦視為落地(fail-closed)
+    it('package-lock.json 之 dev:true 項, 其路徑上為懸空連結亦拋錯', async function() {
+        let d = mk({ lock: { 'node_modules/dev-link': { dev: true } } })
+        danglingJunction(path.join(d, 'node_modules', 'dev-link'))
+        let err = await errOf(d)
+        assert.strict.ok(err instanceof Error)
+        assert.strict.match(err.message, /裝入了 devDependencies 套件\(dev-link\)/)
     })
 
     //spec(run02 裁定 2): 正常省略成功之狀態不得誤報——package-lock.json 含 dev:true 項但未落地, 隱藏鎖定檔不含

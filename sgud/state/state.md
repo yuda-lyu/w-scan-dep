@@ -2,7 +2,7 @@
 
 本檔記載當前已開發功能之最新狀態:各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況,不寫過程(過程見 `sgud/exp/experience.md`).規則帳本為藍圖(`sgud/rule/rulebook.md`),兩者比對即知尚未做到者.
 
-套件:`w-scan-dep`(`package.json` version 未動,現為 1.0.69;Gitea #24〔run01~03〕與 Gitea #27〔任務 20261030151214 run01,掃描範圍限定 dependencies〕之修正已發布於較早版本).相依 `wsemi` ^1.9.99(2026-12-04 排程第 877 項升版,見下列〈今日之日期〉列;同日第 846 項:^1.9.97,日期改用其 `nowDay2str`;以下沿革:`package.json` 於 2026-12-01~02 經連動更新由 ^1.9.91 升至 ^1.9.93;2026-12-02 排程第 795 項:`opt` 讀取改用其 `getOptReader`,見下列〈opt 之讀取〉列;2026-12-01 排程第 789 項:一般物件判定改用其 `isPlainObj`,見下列〈一般物件之判定〉列;更早:第 632 項 ^1.9.75 測試端跨程序鎖、第 633 項 ^1.9.76 測試端時限取自 `fsEnsureBinsBudget`)、`w-playwright` ^1.0.9(2026-11-13 起取代 `playwright`,見下列〈截圖用瀏覽器〉列).
+套件:`w-scan-dep`(`package.json` version 未動,現為 1.0.70;Gitea #24〔run01~03〕與 Gitea #27〔任務 20261030151214 run01,掃描範圍限定 dependencies〕之修正已發布於較早版本).相依 `wsemi` ^1.9.99(2026-12-04 排程第 877 項升版,見下列〈今日之日期〉列;同日第 846 項:^1.9.97,日期改用其 `nowDay2str`;以下沿革:`package.json` 於 2026-12-01~02 經連動更新由 ^1.9.91 升至 ^1.9.93;2026-12-02 排程第 795 項:`opt` 讀取改用其 `getOptReader`,見下列〈opt 之讀取〉列;2026-12-01 排程第 789 項:一般物件判定改用其 `isPlainObj`,見下列〈一般物件之判定〉列;更早:第 632 項 ^1.9.75 測試端跨程序鎖、第 633 項 ^1.9.76 測試端時限取自 `fsEnsureBinsBudget`)、`w-playwright` ^1.0.9(2026-11-13 起取代 `playwright`,見下列〈截圖用瀏覽器〉列).
 
 ## 功能現況
 
@@ -28,12 +28,19 @@
 | 隔離安裝沿用呼叫端專案之倉庫位址設定(`src/npmRegistry.mjs`;`WScanDep` 於 `fpIn` 所在資料夾取 `npm config list --json` 之生效 `registry`／`@scope:registry`,寫入 `fdOut/test/.npmrc`;環境變數 `W_NPM_CONFIG_TIMEOUT` 預設 60 秒;README〈隔離安裝沿用呼叫端專案之倉庫設定〉與〈Breaking changes〉) | 完成(2026-10-30,任務 20261030174519 run01,主控提出之 Gitea #27 run02 範圍外發現):只帶位址,不帶 include 等安裝集合設定與認證值;取得失敗(逾時、離開碼非 0、輸出非 JSON、無法啟動、npm 未列出 registry)即拋錯,不進入安裝、`fdOut` 不被建立;`result.*` 欄位不變 | R-NPM-REGISTRY-01 | `test/unit-npmRegistry.test.mjs`、`test/api-npmRegistry.test.mjs`(真實 npm＋假 registry 埠 8971~8973)、`test/api-wsdEntry.test.mjs`〈the registry settings of the calling project〉(埠 8975~8977)、替身 `test/tools/fakeNpm/`(`npm.cmd`＋`fakeNpm.mjs`) |
 | 截圖用瀏覽器經 `w-playwright` 啟動(`src/exsbom.mjs` 唯一啟動點 `wpw.launchChromium({ headless: true })`;`package.json` 無 `playwright`／`playwright-core`;`toolg/gDistRollup.mjs` 之 `external`／`globals` 為 `'w-playwright'`;README〈截圖用瀏覽器〉與〈Breaking changes〉) | 完成(2026-11-13,排程第 442 項,任務 20261113103344 pm-sd):守門參數一律由 `w-playwright` 加入;不自動安裝(維持修前行為,取得瀏覽器見 README);`PWDEBUG` inspector 值／`SELENIUM_REMOTE_URL`／`playwright-core` 版本與其內附表不符時拒絕啟動 → 只作廢截圖;`exsbom.error` 改為 `w-playwright` 之固定詞彙 | R-PW-ONLY-01 | `test/unit-pwOnly.test.mjs`(5 案,不啟動瀏覽器)、`test/api-wsdEntry.test.mjs`〈…only through w-playwright…(R-PW-WIRING)〉(替身)與「crash」案(真 headless shell)、`test/WScanDep.test.mjs` |
 | 測試取得外部執行檔(syft、grype、osv-scanner、ex-sbom,合計約 170 MB):集中取得、時限取自 wsemi `fsEnsureBinsBudget` 並行取兩倍、跨程序只下載一次(只改測試端,產品行為與輸出不變) | 完成(2026-11-25,排程第 632 項 A 類第二批,任務 20261124223109 tsd632;第 633 項修正輪〔任務 20261125104406 t633c〕把時限改取 `fsEnsureBinsBudget`、移除自寫算式):`wsemi` ^1.9.76;唯一取得點 `test/tools/binsAcquire.mjs` 之 `ensureTestBins(this)`(一次取齊 4 工具;hook 時限 `BIN_HOOK_MS`＝`BIN_PARALLEL_FACTOR`(2)×`fsEnsureBinsBudget('bin/manifest.json', { pkgRoot, totalMs: 600000 })`＝無鏡像、連網 7760000 毫秒〔單一行程預算 `BIN_BUDGET_MS` 3880000〕;`totalMs` 600000＝wsemi 預設;`binBudgetMs`、`binHookMs` 匯出,鏡像與離線由環境變數決定;已無 `calcBinBudgetMs`),`WScanDep.test.mjs`(`WScanDep`、`captureExSbom` 兩個 describe)、`api-scanScope.test.mjs`、`unit-runOsv.test.mjs` 於 `before` 呼叫,他檔不得靜態匯入 `src/ensureBins.mjs`;經 `src` 取得 wsemi 原始碼(不經 `dist`);驗收事件:`WSD_TEST_BINS_TRACE` ＋ `node test/tools/binsTrace.mjs`;真 `npm install` 保留(網路不穩時會紅,README〈測試之網路需求〉) | R-BIN-ENSURE-01 規則 10 | `test/api-ensureBinsLock.test.mjs`(4 個真行程同時取空快取,伺服器端每資產只被請求 1 次;wsemi 1.9.74 下紅)、`test/unit-binsAcquire.test.mjs`、替身/子行程 `test/tools/ensureBinsLockChild.mjs`、`test/tools/binsAcquire.mjs`、`test/tools/binsTrace.mjs` |
-| 重跑清除上次安裝殘留 | 完成(未動) | — | `test/unit-clearNpmState.test.mjs` |
+| 重跑清除上次安裝殘留 | 完成(2026-12-04 回驗改用 wsemi `fsExists`) | R-WSEMI-REUSE-01 | `test/unit-clearNpmState.test.mjs` |
 | osv-scanner 執行與離開碼 | 完成(2026-10-30 改經 `runTool` 非同步執行,離開碼判讀不變) | R-SCAN-TIMEOUT-01 規則 5 | `test/unit-runOsv.test.mjs` |
+| 必須之路徑參數 `fpIn`、`fdOut` 給了而無效即拒(`src/WScanDep.mjs` `chkPathParam`;README〈Breaking changes〉) | 完成(2026-12-04,排程第 894 項,任務 sd894;原 `fdOut` 傳 `''` 會清除、覆寫工作目錄之內容) | R-PATH-PARAM-01 | `test/api-pathParam.test.mjs`、子行程 `test/tools/pathParamChild.mjs` |
+| 掃描結果解析失敗即失敗(`src/scan.mjs`;syft、grype 執行前刪上一次之產物) | 完成(同上;原解析失敗只記警告、報告呈現無漏洞) | R-SCAN-RESULT-01 | `test/unit-scanResult.test.mjs`、`test/api-wsdEntry.test.mjs` 兩案 |
+| 追不出引入路徑之套件明列(`src/updatelist.mjs`;`updateList.untraced`;osv.json 有而 markdown 未列者納入);ex-sbom 紀錄讀不到即作廢截圖 | 完成(2026-12-04,任務 sd894b,主控裁示甲;原 `npm ls` 失敗即略過、可能寫「本次無需連鎖更新」) | R-UPDATELIST-01 | `test/unit-updatelist.test.mjs`、`test/api-wsdEntry.test.mjs` 一案、`test/api-exsbomLog.test.mjs`、替身 `test/tools/fakeExSbomUi.mjs` |
+| 自寫寫法改用 wsemi 既有函數(`fsExists`、`isenum`、`pmTimeout`、`delay`、`fsReadJson`、`getOptReader`、`isPlainObj`);`npm ls` 子行程帶 `windowsHide` | 完成(同上);需 wsemi 擴充者(盤查 B 類)未做 | R-WSEMI-REUSE-01 | `test/unit-proc.test.mjs`、`unit-installGuard`、`unit-npmRegistry`、`unit-scanOpt`、`unit-updatelist`、替身 `test/tools/danglingLink.mjs` |
 
 ## 已知缺口與待辦
 
-- **`dist/` 以現行 `src` 重建**(2026-12-04 排程第 877 項,`wsemi` ^1.9.99;`require('w-playwright')`、不內嵌 `dayjs`);`docs/dist/` 為前一次發布流程之產物,由發布流程(`script.txt`)重產,**不可跳過建置直接發布**.
+- **`dist/` 為 2026-12-04 排程第 877 項所建,未含第 894 項之 `src` 改動**(含 `fdOut` 拒收與掃描結果解析失敗即失敗);`docs/dist/` 亦同,由發布流程(`script.txt`)重產,**不可跳過建置直接發布**.
+- 第 894 項後之**連網整合測試尚未跑**(完整掃描、`captureExSbom` 上傳案、`api-scanScope`):該輪禁止對外請求;下一個可連網之輪次(或發布前全套)須跑.
+- ex-sbom 網頁爬取之完整性無法確認時仍照常交付(「顯示所有」點擊失敗、紅卡讀不到名稱、卡片樣式改版;R-UPDATELIST-01 站點表),是否作廢截圖待主控裁定;須以真 ex-sbom 網頁驗證.
+- 報告〈掃描資訊〉固定寫版本「取自執行當下之主幹清單」,退回套件內基準清單時該句不實(範圍外,未改).
 - 截圖測試(`WScanDep.test.mjs` 之 `captureExSbom` 組約 8 案)每案各啟動一次 headless shell;`captureExSbom` 無注入瀏覽器之接縫,同檔共用須改 API,本輪未改(headless shell 不觸發錯誤密碼計數,屬效能選做).
 - git 歷史與已發布之 npm 版本仍含 2026-11-06(sd330)前之舊預設文字(使用端之系統名與 vue 現況規劃),無法由本套件消除(現行 `src`、`dist` 不含)。
 - **使用端升版後須傳入報告用語**:要保留原本那份報告之措辭,傳 `systemName` 與 `packageNotes.vue`(README〈還原成升版前那份報告之措辭〉);未傳者 `result.md` 之上述文字變為中立。
@@ -57,6 +64,10 @@
 - 「清除前次殘留之工作子夾」案之時序假設已修(2026-10-30 run02):占用者改由 `test/tools/holdDir.mjs` 等確被持有才往下;清除邏輯另有不經 ex-sbom 之確定性單元測試(`cleanStaleWork` 已匯出).
 
 ## 最近一次驗證
+
+2026-12-04(任務 20261204184904 sd894b,追不出引入路徑之套件明列、ex-sbom 紀錄讀不到即作廢截圖):**最終碼離線全套 600 通過/0 失敗/0 略過**(守門同 sd894,紀錄 0 筆);`test/WScanDep.test.mjs` 不連網之 4 案通過;未跑之需對外請求案同 sd894(14 案).修前紅 19;變異 14 個皆被抓到.報告:主控任務 20261204184904 之 `sd894b-修正報告.md`.
+
+2026-12-04(任務 20261204184904 sd894,排程第 894 項,路徑參數拒收、掃描結果解析失敗即失敗、改用 wsemi;`wsemi` 仍 `^1.9.99`):改前基準(離線)498 通過;**最終碼離線全套 578 通過/0 失敗/0 略過**(約 2 分;預載守門拒絕非迴圈連線與查名、代理指向本機未開之埠、`W_BIN_OFFLINE=1`;守門紀錄 0 筆);`test/WScanDep.test.mjs` 不連網之 4 案通過;**未跑(需對外請求)**:`test/WScanDep.test.mjs` 之完整掃描與 `captureExSbom` 上傳 SBOM 各案(11 案)、`test/api-scanScope.test.mjs`(3 案).修前紅:改前之 `src` 跑新測試 61 紅/185 綠;變異 30 個皆被抓到.以 `toolg/gDistRollup.mjs` 同選項另編 UMD 至暫存目錄(外部 `require` 不變),`./dist` 未重建.外審:B 類三者額度皆用盡未派;另有唯讀子代理讀碼審查.報告:主控任務 20261204184904 之 `sd894-修正報告.md`.
 
 2026-12-04(任務 20261204081425 sd877,排程第 877 項,`wsemi` 1.9.97→1.9.99、測試假時鐘;`src`、`toolg` 0 行改動):改前全套 `npm test`(`--lock`)516 通過/0 失敗;升版後未改測試 512 通過/4 失敗(`api-reportDate` 三時區案、`unit-genBinManifest` 清單日期案);**最終碼 516 通過/0 失敗/0 略過**(約 2 分).假時鐘變異 10 個皆被抓到(對照 7/0),產品變異 2 個(同一次執行重取日期)皆紅;eslint 變更檔 0 問題;L0e 掃描必修 0、待判讀 0;private-guard CLEAN;以 `toolg/gDistRollup.mjs` 重建 `./dist`(不再內嵌 `dayjs`,外部 `require` 不變);`npm pack` 於乾淨目錄安裝驗匯出,打包版以固定時刻實跑兩時區之三個輸出日期正確;外審 `gpt-6.2-sol`(high)7 條.未跑發布包解開之目錄全套.報告:主控任務 20261204081425 之 `sd877-修正報告.md`.
 

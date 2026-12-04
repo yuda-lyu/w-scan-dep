@@ -3,9 +3,10 @@
 // 不是 package.json 之當前解析結果(2026-10-02 修正,見 建議w-scan-dep修正.md)。
 // 只刪 npm 產生之狀態,不刪整個 testDir:fdOut 若誤指專案根目錄,整夾刪除會刪到使用者之 ./test。
 // (2026-10-29 修正,見 建議w-scan-dep修正.md(Gitea #24)三:npm install 加時限,逾時即結束整個安裝子行程樹並拋錯,見 npmInstall)
-import { rm, access, readFile, readdir } from 'node:fs/promises'
+import { rm, readFile, readdir } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
+import fsExists from 'wsemi/src/fsExists.mjs'
 import { timeoutMsFromEnv, waitChild, killNote, fmtMs } from './proc.mjs'
 
 export const NPM_STATE = ['package-lock.json', 'node_modules']
@@ -72,7 +73,7 @@ export async function assertDependenciesOnly(cwd) {
     }
     const lock = await readJsonIfExists(join(cwd, 'package-lock.json'))
     for (const [key, v] of Object.entries(lock?.packages ?? {})) {
-        if (key && v?.dev === true && await exists(join(cwd, key))) found.add(nameOf(key))
+        if (key && v?.dev === true && fsExists(join(cwd, key))) found.add(nameOf(key))
     }
 
     if (found.size > 0) {
@@ -115,16 +116,6 @@ export async function npmInstall(cwd, { timeoutMs = NPM_INSTALL_TIMEOUT_DEFAULT 
     await assertDependenciesOnly(cwd)
 }
 
-const exists = async (p) => {
-    try {
-        await access(p)
-        return true
-    }
-    catch {
-        return false
-    }
-}
-
 const HINT = 'Windows 下多為檔案或資料夾被占用(編輯器、防毒、終端機停在其內、前次未結束之掃描程序),' +
     '請關閉占用程式或手動刪除後重跑;不以舊內容繼續掃描'
 
@@ -137,7 +128,7 @@ export async function clearNpmState(testDir) {
         } catch (e) {
             throw new Error(`清除上次安裝殘留失敗:${p}(${e.code || e.message})。${HINT}`)
         }
-        // 回驗:rm 未拋錯不代表已刪除
-        if (await exists(p)) throw new Error(`清除上次安裝殘留後仍存在:${p}。${HINT}`)
+        // 回驗:rm 未拋錯不代表已刪除(fsExists 不跟進連結,殘留之懸空連結亦算存在)
+        if (fsExists(p)) throw new Error(`清除上次安裝殘留後仍存在:${p}。${HINT}`)
     }
 }

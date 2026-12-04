@@ -10,7 +10,7 @@
 
 ## 1. 執行方式
 
-API 為 `WScanDep(fpIn, fdOut, opt)`：`fpIn` 傳 package.json 檔路徑或其所在資料夾，`fdOut` 傳輸出資料夾。`opt` 可省略，只含報告用語（`systemName`、`packageNotes`、`debug`、`funLog`，見 README〈報告用語〉與規則帳本 R-REPORT-TEXT-01；系統名與各套件之補充說明由呼叫端傳入，本套件預設文字不得寫特定系統之名稱與現況）；原 `opt.fdTools` 於 2026-10-29 移除，給了即 reject；`opt` 非一般物件亦 reject。掃描工具存於 `ensureBins` 快取（預設 `<套件根>/bin-cache/`，可由環境變數 `W_BIN_CACHE` 改位置、多個專案共用），見 README〈外部執行檔〉。快取位置若落在 `fdOut` 之 `test`、`pics`、`exsbom-work` 內會 throw（`src/layout.mjs` `assertToolsOutside`）。
+API 為 `WScanDep(fpIn, fdOut, opt)`：`fpIn` 傳 package.json 檔路徑或其所在資料夾，`fdOut` 傳輸出資料夾。`opt` 可省略，只含報告用語（`systemName`、`packageNotes`、`debug`、`funLog`，見 README〈報告用語〉與規則帳本 R-REPORT-TEXT-01；系統名與各套件之補充說明由呼叫端傳入，本套件預設文字不得寫特定系統之名稱與現況）；原 `opt.fdTools` 於 2026-10-29 移除，給了即 reject；`opt` 非一般物件視為未給。`fpIn`、`fdOut` 須為非空字串、非純空白、不含 NUL，否則於任何動作前 reject（規則帳本 R-PATH-PARAM-01）。掃描工具存於 `ensureBins` 快取（預設 `<套件根>/bin-cache/`，可由環境變數 `W_BIN_CACHE` 改位置、多個專案共用），見 README〈外部執行檔〉。快取位置若落在 `fdOut` 之 `test`、`pics`、`exsbom-work` 內會 throw（`src/layout.mjs` `assertToolsOutside`）。
 
 同時掃描多個專案：須以**不同 node 程序**且**不同 fdOut** 執行（2026-10-03 起支援）。同一程序內並行不支援（syft、grype、osv-scanner 等為同步呼叫，會阻塞另一掃描之計時與瀏覽器操作；npm install 於 2026-10-29 改為非同步，不改變此結論）；同一 fdOut 並行不支援（test、scan、pics 互相覆蓋）。
 
@@ -37,7 +37,7 @@ test().catch((err) => { console.log(err) })
 | --- | --- |
 | `fdOut/test` 之 `package-lock.json`、`node_modules` | 安裝前自動刪除並回驗（`src/install.mjs`）；刪不掉（被占用）即 throw 中止。`test/` 內其他檔不刪。安裝只裝正式相依樹（`npm install --omit=dev`，2026-10-30 起，掃描範圍只算 `dependencies`，見 R-SCAN-SCOPE-01）；此範圍不受呼叫端 npm 設定影響：安裝子行程之環境副本會移除 `npm_config_include`／`production`／`dev`／`also`，安裝後再驗證無 dev 套件，**有即 throw（訊息寫明套件與排除方式；多為使用者層／全域 `.npmrc` 設了 `include[]=dev`，以 `npm config list` 查出並移除後重跑），不輸出任何 `result.*`**。`npm install` 有時限（預設 20 分鐘，環境變數 `W_NPM_INSTALL_TIMEOUT` 秒；2026-10-29 起），逾時即結束整個安裝子行程樹並 throw。syft／grype／osv-scanner 亦各有單次時限（2026-10-30 起；`W_SYFT_TIMEOUT` 預設 3600 秒、`W_GRYPE_TIMEOUT` 預設 1800 秒〔首次須下載漏洞資料庫〕、`W_OSV_SCANNER_TIMEOUT` 預設 600 秒），逾時即結束該工具之子行程樹並 throw（不寫出 `result.*`） |
 | `fdOut/scan` 之 osv 產物 | 執行前自動刪除；osv-scanner 離開碼非 0/1/128 即 throw（`src/scan.mjs` `runOsv`） |
-| `fdOut/scan` 之 syft/grype 產物 | 成功即覆寫，失敗即 throw |
+| `fdOut/scan` 之 syft/grype 產物 | 成功即覆寫，失敗即 throw；`grype.json` 執行前先刪除。結果檔讀不到、解析失敗或非該工具之結果即 throw、不寫出 `result.*`（規則帳本 R-SCAN-RESULT-01） |
 | `fdOut/pics` | ex-sbom 就緒後才整夾刪除重建（`src/exsbom.mjs` `captureExSbom`）；2026-10-29 起 ex-sbom 任何失敗時 `WScanDep` 刪除整夾（上次或本次殘缺之截圖不與本次 `result.*` 並存），`result.json` 之 `exsbom.ok=false` |
 | `fdOut/exsbom-work` | ex-sbom 之工作目錄；每次掃描一個專用子夾，結束後刪除，空了即刪根；刪不掉只警告（交付前手動刪）。開始時清除建立者已不存在之舊子夾 |
 | `result.json`、`result.md`、`待更新套件.md` | 成功即覆寫；中途失敗時舊檔留存但函式 reject。ex-sbom 截圖失敗不算中途失敗（2026-10-29 起）：照常覆寫，截圖欄位標明失敗 |

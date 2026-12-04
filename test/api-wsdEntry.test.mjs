@@ -41,6 +41,14 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     let npmMode = 'ok'
     let hangName = null
     let hangPort = 8989
+    //brokenResult為掃描結果檔名('grype.json'、'osv.json'): 該工具寫出後覆寫成截斷之內容(離開碼仍0)
+    let brokenResult = null
+    //npmLsMode為'empty'時 npm ls 無任何輸出(待更新清單之引入路徑追不出)
+    let npmLsMode = 'real'
+    let breakResult = (args) => {
+        let p = args.map((a) => a.slice(a.indexOf('=') + 1)).find((a) => brokenResult && path.basename(a) === brokenResult)
+        if (p) fs.writeFileSync(p, '{ "truncated":')
+    }
 
     let toolNameOf = (cmd) => ((/([^\\/]+)\.exe$/i.exec(cmd) || [])[1] || '').toLowerCase()
 
@@ -84,6 +92,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
                 writeScanOutput(c, args, cycleSpdx)
                 return { status: 0, stdout: '', stderr: '' }
             }
+            if (npmLsMode === 'empty' && /^npm ls /.test(c)) return { status: 1, stdout: '', stderr: 'SECRET-NPM-STDERR' }
             return spawnSyncBak(cmd, args, opt) //netstat、netsh、npm ls等照常
         }
         cp.spawn = (cmd, ...rest) => {
@@ -109,6 +118,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
                     return spawnBak(process.execPath, [], { ...opt, env: { ...opt.env, NODE_OPTIONS: `--import=${pathToFileURL(hangTool).href}`, FAKE_HANG_PORT: String(hangPort) } })
                 }
                 writeScanOutput(c, rest[0], cycleSpdx)
+                breakResult(rest[0])
                 return fakeToolOk()
             }
             calls.push({ kind: 'spawn', cmd: c, cwd: opt && opt.cwd })
@@ -133,6 +143,8 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         exMode = 'throw'
         npmMode = 'ok'
         hangName = null
+        brokenResult = null
+        npmLsMode = 'real'
     })
 
     it(`should export ensureBins as the static property WScanDep.ensureBins without adding a named export (D1, E2)`, async function() {
@@ -453,6 +465,37 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
             assert.strict.equal(fs.existsSync(path.join(out, 'result.json')), false)
         })
     }
+
+    //R-SCAN-RESULT-01(主函數層): 掃描工具以成功之離開碼結束而結果檔無法解析時, WScanDep 整個 reject, 不寫出任何 result.*(不得呈現無漏洞)
+    for (let [name, file] of [['grype', 'grype.json'], ['osv-scanner', 'osv.json']]) {
+        it(`should reject without writing any result when ${name} exits successfully but ${file} cannot be parsed, never reporting an empty list`, async function() {
+            brokenResult = file
+            let cacheRoot = path.join(fdt, `cache-r-${name}`)
+            let out = path.join(fdt, `out-r-${name}`)
+            let err = await withEnv({ W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1' }, () => WScanDep(fpIn, out).then(() => null, (e) => e))
+            assert.strict.ok(err instanceof Error, '應 reject')
+            assert.strict.ok(err.message.startsWith(`${name} 結果解析失敗(${path.join(out, 'scan', file)})`), err.message)
+            for (let f of ['result.json', 'result.md', '待更新套件.md']) assert.strict.equal(fs.existsSync(path.join(out, f)), false, f)
+        })
+    }
+
+    //R-UPDATELIST-01(主函數層): npm ls 失敗時照常 resolve、result.md 之漏洞清單不變; 待更新清單與 result.json 明列追不出引入路徑之套件
+    it(`should still resolve and list the packages whose path cannot be traced when npm ls fails, never stating that nothing needs updating`, async function() {
+        npmLsMode = 'empty'
+        let cacheRoot = path.join(fdt, 'cache-u')
+        let out = path.join(fdt, 'out-u')
+        let r = await withEnv({ W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1' }, () => WScanDep(fpIn, out))
+        assert.strict.equal(r, 'ok')
+        let j = JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8'))
+        assert.strict.deepStrictEqual(Object.keys(j.updateList), ['origins', 'cascades', 'untraced'])
+        assert.strict.deepStrictEqual(j.updateList.origins, [])
+        assert.strict.deepStrictEqual(j.updateList.untraced.map((v) => `${v.name}@${v.version} ${v.reason}`), ['semver@7.0.0 npm ls 無有效輸出'])
+        let up = fs.readFileSync(path.join(out, '待更新套件.md'), 'utf8')
+        assert.strict.ok(up.includes('無法追出引入路徑之套件') && up.includes('**semver@7.0.0**') && !up.includes('本次無需連鎖更新之項目') && !up.includes('SECRET-NPM-STDERR'), up)
+        //漏洞清單不受影響
+        assert.strict.ok(fs.readFileSync(path.join(out, 'result.md'), 'utf8').includes('semver(7.0.0) → GHSA-c2qf-rxjj-qqgw'))
+        assert.strict.ok(!fs.readFileSync(path.join(out, 'result.json'), 'utf8').includes('SECRET-NPM-STDERR'))
+    })
 
     it(`should reject a syft, grype or osv-scanner time limit that is not a positive number before obtaining the tools or writing anything`, async function() {
         let cacheRoot = path.join(fdt, 'cache-i')

@@ -67,6 +67,10 @@ test()
 > | grype | `W_GRYPE_TIMEOUT` | 1800 秒(30 分鐘) | 首次執行須下載漏洞資料庫，實測冷資料庫 86 秒、其後約 3 秒；網路慢時請調高 |
 > | osv-scanner | `W_OSV_SCANNER_TIMEOUT` | 600 秒(10 分鐘) | 對 markdown 與 json 各跑一次，各自計時；實測每次 3.5 秒內(需連 osv.dev) |
 
+> 路徑參數與掃描結果之判定：`fpIn`、`fdOut` 須為非空字串、非純空白、不含 NUL，否則於任何下載、讀取、刪除與寫入前 reject(`invalid fpIn: …`／`invalid fdOut: …`)。grype、osv-scanner 以成功之離開碼結束而結果檔讀不到或無法解析時 reject(訊息含「結果解析失敗」)、不寫出 `result.*`，不會以空清單呈現為無漏洞；osv-scanner 兩次皆離開碼 128(SBOM 無可掃描之套件、無輸出檔)為合法之無結果。
+
+> 追不出引入路徑之套件：被標注而追不出引入路徑者(`npm ls` 失敗或查無，含非 npm 之元件)列於 `待更新套件.md` 之〈無法追出引入路徑之套件〉與 `result.json` 之 `updateList.untraced`，須人工確認；清單有此節時不代表其餘漏洞無需處理。
+
 > 服務埠：ex-sbom 自 18080 起自動選用 18080～18180 中第一個可用之埠，不需關閉占用 8080 之程式。同時掃描多個專案時，須以不同 node 程序、不同 `fdOut` 執行。就緒須確認「該埠之監聽者恰為本次啟動之 ex-sbom」(只認頁面標題會連到同埠並存之他服務)，確認經 `wsemi` 之 `execProcessPortPidsSync`(Windows 為 `netstat` 與 `Get-NetTCPConnection` 取聯集)，每次約 1 秒；查詢本身失敗時不當成「沒人占用」，而是中止啟動(ex-sbom 之失敗只作廢截圖，見下)。
 
 > Windows 防火牆：ex-sbom 執行時監聽全部網路介面，防火牆對每個新的執行檔路徑會詢問一次是否允許存取(改埠不會再詢問)。選「取消」即可，掃描只經本機連線、不受影響；選「允許」則掃描期間 ex-sbom 對網路開放。執行檔存於快取(見下節)，路徑隨 ex-sbom 版本(SHA-256)而定，同一版本只在第一次詢問；多個專案共用同一快取(`W_BIN_CACHE`)時亦只問一次。
@@ -209,6 +213,16 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 - **驗收「只下載一次」**：全綠不證明只下載一次(網速快時各自下載亦全綠)。清空 `bin-cache/` 並刪除舊事件檔(事件只附加不清空)後，設環境變數 `WSD_TEST_BINS_TRACE=<事件檔>` 再 `npm test`，以 `node test/tools/binsTrace.mjs <事件檔>` 判讀各工具之 `download` 事件須恰 1 次(離開碼 0 為通過)。
 
 ## Breaking changes
+
+### 必須之路徑參數 fpIn、fdOut 給了而無效即拒;掃描結果解析失敗即失敗(2026-12-04)
+
+- **`fpIn`、`fdOut` 收嚴**：`WScanDep(fpIn, fdOut, opt)` 之兩個路徑參數須為非空字串、非純空白、不含 NUL 字元，否則於任何下載、讀取、刪除與寫入前 reject `invalid fpIn: must be a non-empty string`／`invalid fdOut: must be a non-empty string`(含 NUL 者為 `invalid <名稱>: must not contain a NUL character`)。原未檢：`fdOut` 傳 `''` 時以**目前工作目錄**為輸出夾——刪除 `<cwd>/test` 之 `package-lock.json` 與 `node_modules`、覆寫 `<cwd>/test/package.json` 與 `.npmrc`、寫入 `<cwd>/result.*`，ex-sbom 截圖失敗時刪除 `<cwd>/pics`；`fpIn` 傳 `''` 時改掃工作目錄之 `package.json`。要用目前工作目錄者請明給 `'.'`。非字串者原拋 Node 之 `TypeError`，訊息改為上列。
+- **掃描結果解析失敗即 reject**：grype、osv-scanner 以成功之離開碼結束，而 `grype.json`、`osv.json`、`report(osv).md` 讀不到、無法解析或不是該工具之結果(`grype.json` 無 `matches` 陣列、`osv.json` 無 `results` 陣列、markdown 為空)時，原只記一行警告、清單為空，報告呈現無漏洞；現 reject `grype 結果解析失敗(<檔>):…`／`osv-scanner 結果解析失敗(<檔>):…`，不寫出 `result.*`。唯一合法之「無結果且無輸出檔」為 osv-scanner 兩次皆離開碼 128(SBOM 無可掃描之套件)，行為不變。syft 與 grype 執行前會先刪除上一次之 `syft.spdx.json`、`syft.cdx.json`、`grype.json`。深層匯入 `src/scan.mjs` 之 `loadScan` 者：`grype.json`／`osv.json` 無上述陣列亦 reject(原回空清單)。
+- **時限環境變數**(`W_NPM_INSTALL_TIMEOUT`、`W_NPM_CONFIG_TIMEOUT`、`W_SYFT_TIMEOUT`、`W_GRYPE_TIMEOUT`、`W_OSV_SCANNER_TIMEOUT`)之數字認定改同 wsemi `isenum`：帶正號之寫法(如 `+5`)由拒收改為接受，其餘不變。
+- `opt.packageNotes` 之各說明項與其鍵只讀自有屬性(不再讀到繼承之鍵，如被加在 `Object.prototype` 上之 `body`、`heading`)，經描述子取值(Proxy 之 `get` 陷阱不被諮詢)，與 `opt` 各選項同。
+- **追不出引入路徑之套件改為明列**：`npm ls` 無有效輸出、回空樹或部分樹，或套件名含 npm 套件名以外之字元時，原靜默略過該套件(全部略過時 `待更新套件.md` 寫「本次無需連鎖更新之項目」)；現列於 `待更新套件.md` 之〈無法追出引入路徑之套件〉(含漏洞編號、修補版與固定詞彙之原因)，有此類套件時不再寫「本次無需連鎖更新之項目」。`result.json` 之 `updateList` 新增 `untraced` 陣列(`[{ name, version, ids, cvss, fixed, reason }]`，無則 `[]`)。非 npm 套件之標注(如執行檔或 dll 內嵌之元件)亦會出現於此節。仍回傳 `'ok'`，`result.md` 不變。
+- `待更新套件.md` 與 `updateList` 另納入 `osv.json` 有而 markdown 表格未列之套件(與 `result.md` 之綜合清單一致)。
+- **ex-sbom 之紀錄讀不到即作廢截圖**：分析失敗之偵測依 `ex-sbom.log`，原讀不到時當成沒有失敗；現 `exsbom.ok` 為 `false`(其餘結果照常寫出)。
 
 ### opt 改經 wsemi getOptReader 讀取;非一般物件之 opt 於 WScanDep 視為未給、於 ensureBins 拒收(2026-12-02)
 

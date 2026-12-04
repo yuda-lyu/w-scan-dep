@@ -2,6 +2,8 @@
 // 定位每條路徑中「最底層的自有套件」(fix 起點)——只要它更新其直接依賴(風險套件本身,
 // 或引入風險套件之外部中介),再由上層自有套件連鎖重發版,該漏洞即消失。
 // 產出 z待更新套件.md:以「底層自有套件」分組列出待更新之外部套件 + 連鎖更新鏈。
+// (2026-12-04 第 894 項: 追不出引入路徑之套件〔npm ls 失敗、回空樹或部分樹、套件名不可查詢〕明列於清單與 updateList.untraced,
+//  不再略過;R-UPDATELIST-01)
 import { spawnSync } from 'node:child_process'
 import { SELF_OWNED, PACKAGE_NOTES, SCAN_SCOPE_NOTE } from './config.mjs'
 
@@ -43,28 +45,42 @@ function collectLeaves(scan, exsbom) {
         const e = get(c.name, c.version)
         for (const id of c.ids || []) e.ids.add(id)
     }
+    // osv.json 有而 markdown 表格未列者(如表格格式改版而解析不到)亦納入,與 result.md 之綜合清單(取自 osv.json)一致
+    for (const p of scan.osv.packages || []) {
+        if (map.has(`${p.name}@${p.version}`)) continue
+        const e = get(p.name, p.version)
+        for (const v of p.vulns) if (v.id) e.ids.add(v.id)
+    }
     return [...map.values()].map((e) => ({ ...e, ids: [...e.ids] }))
 }
 
-// npm ls <name> --json(於 target 執行),回傳相依樹;失敗回 null。
+// 追不出引入路徑之原因(固定詞彙,不帶 npm 之輸出)
+const UNTRACED = {
+    name: '套件名含 npm 套件名以外之字元，未查詢',
+    noOutput: 'npm ls 無有效輸出',
+    error: 'npm ls 回報錯誤，其相依樹中查無此版本之引入路徑',
+    noPath: '相依樹中查無此版本之引入路徑',
+}
+
+// npm ls <name> --json(於 target 執行),回傳 { tree };取不到回 { why: 原因 }。
 // Windows 之 npm 為 npm.cmd,須經 shell;以字串命令避免 DEP0190。
 // name 來自掃描結果之套件名,先驗字元避免命令注入。
 // npm ls 遇問題會以非 0 結束但 stdout 仍含合法 JSON;偶發空輸出則重試一次。
 function npmLs(target, name, log = console.log) {
-    if (!/^[@a-z0-9._/-]+$/i.test(name)) return null
+    if (!/^[@a-z0-9._/-]+$/i.test(name)) return { why: UNTRACED.name }
     for (let attempt = 0; attempt < 2; attempt++) {
         const r = spawnSync(`npm ls ${name} --json`, {
-            cwd: target, encoding: 'utf8', shell: true, maxBuffer: 128 * 1024 * 1024,
+            cwd: target, encoding: 'utf8', shell: true, maxBuffer: 128 * 1024 * 1024, windowsHide: true,
         })
         try {
             const j = JSON.parse(r.stdout)
-            if (j && typeof j === 'object') return j
+            if (j && typeof j === 'object') return { tree: j }
         } catch { /* 空或非 JSON,下方重試/回報 */ }
         if (attempt === 1) {
             log(`[update-list] npm ls ${name} 無有效輸出（stdout ${((r.stdout || '').trim().length)} 字元；stderr: ${((r.stderr || '').trim().slice(0, 120))}）`)
         }
     }
-    return null
+    return { why: UNTRACED.noOutput }
 }
 
 // DFS 找出 root→(name@version 節點) 的所有路徑(每節點 {name, version, root?})
@@ -99,11 +115,18 @@ export function computeUpdateList(target, scan, exsbom, log = console.log) {
         .filter((l) => !PACKAGE_NOTES[l.name]) // vue/xlsx 屬已知案例(見報告),不列入連鎖更新
     const byOrigin = new Map()   // originLabel -> Map(depKey -> record)
     const cascades = []          // { leaf, chainStr }
+    const untraced = [] // { name, version, ids, cvss, fixed, reason }:追不出引入路徑者
 
     for (const leaf of leaves) {
-        const tree = npmLs(target, leaf.name, log)
-        if (!tree) { log(`[update-list] npm ls ${leaf.name} 失敗,略過`); continue }
-        const paths = findPaths(tree, leaf.name, leaf.version)
+        const ls = npmLs(target, leaf.name, log)
+        const paths = ls.tree ? findPaths(ls.tree, leaf.name, leaf.version) : []
+        if (paths.length === 0) {
+            // npm ls 遇相依問題亦帶 error 而樹仍完整,故只在查無引入路徑時才依 error 區分原因
+            const reason = ls.why || (ls.tree.error ? UNTRACED.error : UNTRACED.noPath)
+            log(`[update-list] ${leaf.name}@${leaf.version} 追不出引入路徑：${reason}`)
+            untraced.push({ name: leaf.name, version: leaf.version, ids: leaf.ids, cvss: leaf.cvss, fixed: normFixed(leaf.fixed), reason })
+            continue
+        }
         for (const p of paths) {
             const { origin, dep, chain } = fixEdge(p)
             const oLabel = label(origin)
@@ -121,12 +144,31 @@ export function computeUpdateList(target, scan, exsbom, log = console.log) {
             })
         }
     }
-    return { byOrigin, cascades }
+    // 依套件名、版本排序,不隨掃描結果之順序而變
+    untraced.sort((a, b) => `${a.name}`.localeCompare(`${b.name}`) || `${a.version}`.localeCompare(`${b.version}`))
+    return { byOrigin, cascades, untraced }
+}
+
+// 漏洞編號與 CVSS 之括號內文字
+const idText = (rec) => rec.ids.length ? `${rec.ids.join(', ')}${rec.cvss ? `, CVSS ${rec.cvss}` : ''}` : (rec.cvss ? `CVSS ${rec.cvss}` : '')
+
+// 追不出引入路徑之套件一節(R-UPDATELIST-01)
+function untracedSection(untraced, no) {
+    const L = [`## ${no}、無法追出引入路徑之套件`, '']
+    L.push('下列套件被掃描工具標注，但追不出其引入路徑，未列入待更新清單，請人工確認引入來源與修補版本：')
+    L.push('')
+    for (const rec of untraced) {
+        const ids = idText(rec)
+        L.push(`- [ ] **${rec.name}@${rec.version}**${ids ? `（${ids}）` : ''}${rec.fixed ? `；修補版 ${rec.fixed}` : ''}`)
+        L.push(`  - 原因：${rec.reason}`)
+    }
+    L.push('')
+    return L
 }
 
 // 產製 z待更新套件.md
 export function buildUpdateListMd({ target, date, updateList, exsbomFailed = false }) {
-    const { byOrigin, cascades } = updateList
+    const { byOrigin, cascades, untraced = [] } = updateList
     const L = []
     L.push('# 待更新套件清單')
     L.push('')
@@ -146,6 +188,8 @@ export function buildUpdateListMd({ target, date, updateList, exsbomFailed = fal
     L.push('')
 
     if (byOrigin.size === 0) {
+        // 有追不出者時不得稱無需更新:其是否需更新無從判斷
+        if (untraced.length) return [...L, ...untracedSection(untraced, '一')].join('\n')
         L.push('本次無需連鎖更新之項目（未偵測到可經套件更新修復之風險套件，或風險套件均為已知案例）。')
         L.push('')
         return L.join('\n')
@@ -163,7 +207,7 @@ export function buildUpdateListMd({ target, date, updateList, exsbomFailed = fal
     for (const o of origins) {
         L.push(`### ${o}`)
         for (const rec of byOrigin.get(o).values()) {
-            const ids = rec.ids.length ? `${rec.ids.join(', ')}${rec.cvss ? `, CVSS ${rec.cvss}` : ''}` : (rec.cvss ? `CVSS ${rec.cvss}` : '')
+            const ids = idText(rec)
             if (rec.direct) {
                 const to = rec.fixed ? `→ ${rec.fixed}` : '→ ⚠ 目前無修補版／需查最新版'
                 L.push(`- [ ] 更新 **${rec.depName}**：${rec.depVersion} ${to}`)
@@ -198,5 +242,6 @@ export function buildUpdateListMd({ target, date, updateList, exsbomFailed = fal
     L.push('> 說明：以「nodemailer」為例，`w-email → w-web-sso → 主系統` 表示先於 w-email 更新 nodemailer 並發版，')
     L.push('> w-web-sso 再更新 w-email 發版，最後主系統更新 w-web-sso。逐層重發即完成連鎖更新。')
     L.push('')
+    if (untraced.length) L.push(...untracedSection(untraced, '三'))
     return L.join('\n')
 }

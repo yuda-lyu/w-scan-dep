@@ -2,6 +2,7 @@ import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
 import { pickRegistrySettings, renderNpmrc, writeRegistryNpmrc, npmConfigTimeoutMs, describeRegistry, REGISTRY_KEY } from '../src/npmRegistry.mjs'
+import { danglingJunction, withNoopRm } from './tools/danglingLink.mjs'
 
 
 //主控裁定(隔離安裝沿用呼叫端專案之倉庫設定, 規則帳本 R-NPM-REGISTRY-01):
@@ -179,6 +180,13 @@ describe('npmRegistry: renderNpmrc 與 writeRegistryNpmrc', function() {
         let d = mk()
         assert.strict.equal(await writeRegistryNpmrc(d, []), null)
         assert.strict.deepStrictEqual(fs.readdirSync(d), [])
+    })
+
+    //刪後回驗以連結本身判定(wsemi fsExists): 舊 .npmrc 之刪除未生效而殘留懸空連結, 須拋錯, 不得往下寫入(寫入會跟進連結)
+    it('writeRegistryNpmrc: 刪除未生效而 .npmrc 為懸空連結時, 回驗判為仍存在而拋錯', async function() {
+        let d = mk()
+        danglingJunction(path.join(d, '.npmrc'))
+        await withNoopRm(() => assert.rejects(writeRegistryNpmrc(d, [{ key: 'registry', url: 'http://a.example/' }]), /清除隔離資料夾內舊的 \.npmrc 後仍存在/))
     })
 
 })

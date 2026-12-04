@@ -184,6 +184,41 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
                 assert.strict.deepStrictEqual(warns, ['[w-scan-dep WScanDep] invalid opt.packageNotes entry: must be a plain object with a non-blank string body (heading optional), entry ignored'])
             })
 
+            //entry 之 body、heading 只讀自有屬性(同 opt 之各鍵): Object.prototype 上被加之同名鍵不被讀到
+            it('entry 之 body 與 heading 不讀繼承之鍵', function() {
+                let own = { a: {}, b: { body: 'B' } }
+                let r
+                Object.prototype.body = 'inherited body' // eslint-disable-line no-extend-native
+                Object.prototype.heading = 'inherited heading' // eslint-disable-line no-extend-native
+                try {
+                    r = parseWsdOpt({ packageNotes: own })
+                }
+                finally {
+                    delete Object.prototype.body
+                    delete Object.prototype.heading
+                }
+                assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['b'])
+                assert.strict.deepStrictEqual({ ...r.packageNotes.b }, { body: 'B' })
+                assert.strict.ok(!Object.prototype.hasOwnProperty.call(r.packageNotes.b, 'heading'))
+            })
+
+            //套件名與讀取器自身之鍵名相同(debug、funLog 皆為 npm 上可能之套件名)時照常採用
+            it('套件名為 debug、funLog 之 entry 照常採用', function() {
+                let r = parseWsdOpt({ packageNotes: { debug: { body: 'D' }, funLog: { body: 'F' } } })
+                assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['debug', 'funLog'])
+                assert.strict.equal(r.packageNotes.debug.body, 'D')
+                assert.strict.equal(r.packageNotes.funLog.body, 'F')
+            })
+
+            it('entry 之 body 存取器拋錯視為未給(該筆忽略), 不拋錯', function() {
+                let get = () => {
+                    throw new Error('boom')
+                }
+                let bad = Object.defineProperty({}, 'body', { get, enumerable: true })
+                let r = parseWsdOpt({ packageNotes: { a: bad, b: { body: 'B' } } })
+                assert.strict.deepStrictEqual(Object.keys(r.packageNotes), ['b'])
+            })
+
         })
 
     })

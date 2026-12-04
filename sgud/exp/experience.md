@@ -245,3 +245,20 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 - **凍結 vs 前進**：固定之「現在」依真實經過時間前進，期限迴圈（wsemi 鎖等待、`stopChild` 之 `Date.now()` 期限，皆以 `end = Date.now() + ms` 形式寫成）照常到期；若凍結 `Date.now`，走到這類迴圈即永不到期（讀碼推得）。代價：午夜**前**之固定時刻須留餘裕（前 1 分鐘改前 10 分鐘），跨行程鎖之過期判定（假「現在」對鎖檔真實修改時間）不準。
 - **假時鐘之自檢要防「靜默通過」**（外審指出，皆以變異實證修前存活）：①自檢值經 JSON 傳回，`NaN` 變 `null`，而 `null >= 0 && null < 60` 為真——先驗 `Number.isInteger`；②「已推進一日」之旗標不可在呼叫推進函數前就設 `true`，要由推進函數回報實際差值；③「仍前進」以撥早起點錨點驗（決定性，且兼抓兩倍速與個別入口停住），不靠忙等；④自檢放在唯一之啟動輔助（`runDateChild`）內，不在各測試檔各寫一份（接線案原本漏斷言）。
 - **升版核對以原始碼閉包比對**：取 `npm pack wsemi@<舊版>`，自本庫實際匯入之 wsemi 檔展開相對 `import`，比對「相同／只改註解／有程式改動」（以 babel AST 去註解與位置）；本次 66 檔中只 3 檔有程式改動、新增 1 檔。`w-package-tools`（內附自己之 `wsemip.umd.js`）與 `w-playwright`（打包檔不 `require('wsemi')`）不受頂層 wsemi 升版影響。
+
+## 路徑參數拒收、掃描結果 fail-closed、改用 wsemi（2026-12-04，任務 20261204184904 sd894，排程第 894 項）
+
+- **刪除類缺陷之修前紅一律子行程＋暫存工作目錄**：`fdOut: ''` 修前會清、覆寫「工作目錄」，以 `spawnSync` 之 `cwd` 指向測試自建夾、夾內預放 `test/node_modules`、`package-lock.json`、`pics/`，事後整夾逐檔比對；一個子行程可逐案 `process.chdir`。另放一個有效相對路徑之對照案，證明替身管線確實跑到寫入。
+- **盤查所述之語意差異要實測**：「自寫 `access` 版對懸空連結回 false」在 Windows 不成立（`access` 本即不跟進 junction），故三個刪後回驗案修前就是綠的，只能當「行為保持」案；跟進連結的寫法（`existsSync`、`stat`）才會被它們抓到。
+- **`pmTimeout` 只收整數毫秒且拒超出範圍**：時限由「秒×1000」得來可帶小數，替換 `Promise.race` 時須 `Math.ceil`；原 `setTimeout` 對 `NaN`／`Infinity` 當 1 毫秒，直接換用會變成 reject 而使 `waitChild` 不結束子行程（子代理讀碼指出）。
+- **「解析失敗即失敗」要先拿真實產物定形狀**：本機既有完整掃描之 `test/output/scan/` 顯示零漏洞時 grype 寫 `matches: []`、osv-scanner 寫 `results: []` 與 `No issues found`，據此把「缺陣列」「markdown 空白」定為失敗，不會誤殺合法結果。
+- **改解析失敗之處置時，同一類還有「讀到上一次之產物」**：`runOsv` 早已執行前刪舊檔，grype、syft 沒有；一併補上。
+- **離線跑本套件**：預載模組拒絕 node 之非迴圈 `net.connect`／`dns.lookup`（先以 `.invalid` 與 192.0.2.1 自驗）、`HTTP(S)_PROXY=http://127.0.0.1:9`＋`NO_PROXY` 放行本機（原生執行檔）、`W_BIN_OFFLINE=1`（快取須已備妥）。需對外之案見規則帳本〈改動範圍 → 瀏覽器／連網測試檔〉；本輪守門紀錄 0 筆。
+- **`getOptReader` 建立時會先讀該物件之 `debug` 鍵**：拿它讀 `packageNotes` 之子物件時，套件名恰為 `debug`、`funLog` 者另有案固定行為不變。
+
+## 追不出引入路徑明列（2026-12-04，任務 sd894b）
+
+- **`npm ls --json` 之 `error` 鍵不代表失敗**：peer 版本不符等相依問題亦帶 `error`（`ELSPROBLEMS`）與非 0 離開碼而樹完整；判準取「查無此版本之引入路徑」，`error` 只用來區分原因。
+- **判「追不出」以結果（查無路徑）而非以過程（spawn 失敗）**：無輸出、非 JSON、空樹、部分樹、套件名不可查詢全部落到同一處，不必逐一列舉失敗形態。
+- **同一份清單有兩個來源時取聯集**：待更新清單原只由 osv 之 markdown 表格取套件，報告之綜合清單取自 `osv.json`；markdown 解析不到時兩者不一致而清單靜默少列。
+- **扮演網頁服務測 `captureExSbom` 之爬取流程**：以 `process.execPath` 當 ex-sbom、`NODE_OPTIONS=--import=<替身>`（附加在既有值之後，保留斷網守門）供最小網頁（語系鈕、上傳框、`#file-tabs`、`#tab-content`），即可不連外走完真實之 headless 流程；在上傳回應前刪 `ex-sbom.log` 可重現紀錄讀不到。

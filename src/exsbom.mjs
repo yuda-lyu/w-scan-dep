@@ -22,9 +22,9 @@ import { spawn, spawnSync } from 'node:child_process'
 import { join, basename } from 'node:path'
 import wpw from 'w-playwright'
 import execProcessPortPidsSync from 'wsemi/src/execProcessPortPidsSync.mjs'
+import delay from 'wsemi/src/delay.mjs'
 import { SHOTS_DIR, EXSBOM_PORT_FIRST, EXSBOM_PORT_LAST } from './config.mjs'
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const SYS32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
 const TITLE_RE = /<title>\s*ex-sbom\s*<\/title>/i
 const SUB_RE = /^(\d+)-[A-Za-z0-9]{6}$/ // 本次專用子夾:<pid>-<mkdtemp 6 碼>
@@ -245,7 +245,7 @@ const exitText = (st) => (st.code !== null && st.code !== undefined ? `離開碼
 
 async function waitExit(st, ms) {
     const end = Date.now() + ms
-    while (!st.exited && Date.now() < end) await sleep(100)
+    while (!st.exited && Date.now() < end) await delay(100)
     return st.exited
 }
 
@@ -305,7 +305,7 @@ export async function ownsPortRetry(port, pid, opt = {}) {
         }
         catch (e) {
             last = e
-            if (i < tries) await sleep(retryMs)
+            if (i < tries) await delay(retryMs)
         }
     }
     throw new Error(`${last.message}(共查詢 ${tries} 次皆失敗)`)
@@ -353,7 +353,7 @@ async function launchOnce(exe, cwd, port, logPath) {
     try {
         const end = Date.now() + READY_MS
         while (Date.now() < end) {
-            await sleep(300)
+            await delay(300)
             if (st.exited) {
                 const why = st.error ? `無法啟動(${st.error.code || st.error.message};exe=${exe};cwd=${cwd})` : `子程序於就緒前結束(${exitText(st)})`
                 return { ok: false, reason: why, tail: await logReason(logPath) }
@@ -431,7 +431,7 @@ async function waitModalReady(page) {
     await content.locator('.animate-spin').waitFor({ state: 'detached', timeout: 60000 }).catch(() => {})
     // 「此元件漏洞數量 / 此元件無已知漏洞」為詳情 render 完成後必出現之靜態標題
     await content.getByText(/此元件漏洞數量|此元件無已知漏洞/).first().waitFor({ timeout: 60000 })
-    await sleep(500) // 收尾 render 穩定
+    await delay(500) // 收尾 render 穩定
 }
 
 // 主流程:回傳 { baseUrl, port, scannedPath, overviewShot, componentShots:[{name,version,ids,shot}], summary, removedRelationships }
@@ -513,7 +513,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
 
             // 切換正體中文(對齊範本截圖語系)
             await page.locator('#lang-zh').click()
-            await sleep(300)
+            await delay(300)
 
             // 上傳 SBOM(syft.spdx.json)
             log('[ex-sbom] 上傳 SBOM 並等待拓撲分析(可能較久)...')
@@ -525,11 +525,14 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
             // 等拓撲層級面板出現(loading 文字消失)
             await page.locator('#tab-content').getByText('直接使用之元件').first()
                 .waitFor({ timeout: 180000 })
-            await sleep(1000)
+            await delay(1000)
 
             // ex-sbom 處理上傳為同步(create.go:125→166),拓撲出現時其 log 已完整;
-            // 分析失敗仍回 200 且畫面顯示「無漏洞」,故以其 log 判定
-            const lg = classifyExSbomLog(await readFile(ex.logPath, 'utf8').catch(() => ''))
+            // 分析失敗仍回 200 且畫面顯示「無漏洞」,故以其 log 判定;log 讀不到即無從確認,不得當成沒有失敗
+            const logText = await readFile(ex.logPath, 'utf8').catch((e) => {
+                throw new Error(`無法讀取 ex-sbom.log(${e.code || e.name})，無從確認分析是否成功，本次截圖作廢`)
+            })
+            const lg = classifyExSbomLog(logText)
             if (lg.fatal.length) throw new Error(`ex-sbom 分析 SBOM 失敗,截圖將誤呈無漏洞,中止:\n${lg.fatal.join('\n')}`)
             for (const w of lg.warn) log(`[ex-sbom] 警告:${w}`)
             if (!lg.scannedPath) log('[ex-sbom] 警告:未見 ex-sbom 之掃描紀錄(Scanned …),請確認截圖內容')
@@ -559,9 +562,9 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
                 if (await btn.count() === 0) break
                 await btn.scrollIntoViewIfNeeded().catch(() => {})
                 await btn.click().catch(() => {})
-                await sleep(300)
+                await delay(300)
             }
-            await sleep(500)
+            await delay(500)
 
             // 收集所有「自身有漏洞」之紅色套件卡片
             const redCards = page.locator('#tab-content .bg-red-50.cursor-pointer')
@@ -606,7 +609,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
                 // 關閉彈窗
                 await page.locator('#component-modal-close').click().catch(() => {})
                 await modal.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {})
-                await sleep(200)
+                await delay(200)
             }
 
             // 回傳前重驗:截圖全程之服務仍為本次子程序(暫時性之查詢失敗有界重試,不使已完成之截圖作廢;重試用盡才作廢)
