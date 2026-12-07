@@ -8,8 +8,28 @@ A scanner for dependencies in nodejs.
 [![npm download](https://img.shields.io/npm/dm/w-scan-dep.svg)](https://npmjs.org/package/w-scan-dep) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-scan-dep.svg)](https://www.jsdelivr.com/package/npm/w-scan-dep)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-scan-dep/WScanDep.html).
+## 定位
+
+以syft與grype等掃描依賴套件漏洞之工具
+
+## 何時用 / 不適用
+
+- 適用:掃描 Node.js 專案 `package.json` 之正式相依(`dependencies`)有哪些已知漏洞,產出 `result.json` 與 `result.md`
+- 適用:需要連鎖更新清單(`待更新套件.md`):依引入路徑列出各漏洞套件須由哪一層(自有套件 `wsemi`、`w-*` 或本專案)更新其依賴;`vue`、`xlsx` 屬已知案例不列
+- 適用:報告需附相依拓撲與各漏洞套件之截圖(`pics/*.png`)
+- 不適用:掃描原始碼本身之弱點或密鑰外洩,請用 w-scan-vulnerability
+- 不適用:掃描 `devDependencies` 之開發與建置工具(掃描範圍固定為 `dependencies`)
+- 不適用:Windows 以外之作業系統
+
+## API 一覽
+<!-- wpt:api:start files=WScanDep.mjs,ensureBins.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WScanDep | fpIn, fdOut, [opt], [opt.systemName], [opt.packageNotes], [opt.debug], [opt.funLog] | 依賴套件漏洞掃描 |
+| ensureBins | [opt] | 取得本套件之外部執行檔syft.exe、grype.exe、osv-scanner.exe、ex-sbom.exe: 首次使用時依bin/manifest.json下載(或自鏡像取得)，以其SHA-256與大小校驗後存於快取，之後自快取取得(亦校驗) |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -76,6 +96,27 @@ test()
 > Windows 防火牆：ex-sbom 執行時監聽全部網路介面，防火牆對每個新的執行檔路徑會詢問一次是否允許存取(改埠不會再詢問)。選「取消」即可，掃描只經本機連線、不受影響；選「允許」則掃描期間 ex-sbom 對網路開放。執行檔存於快取(見下節)，路徑隨 ex-sbom 版本(SHA-256)而定，同一版本只在第一次詢問；多個專案共用同一快取(`W_BIN_CACHE`)時亦只問一次。
 
 > 僅支援 Windows：掃描工具（syft / grype / osv-scanner / ex-sbom）為 Windows 版執行檔。
+
+## 用法
+
+
+前置條件:Windows、可連網;首次執行會取得 syft、grype、osv-scanner、ex-sbom(合計約 170 MB,見〈外部執行檔〉),截圖另需先以 w-playwright 取得無頭瀏覽器(見〈截圖用瀏覽器(w-playwright)〉).改寫自上方 Installation 之範例:
+
+```js
+import wsd from 'w-scan-dep'
+
+async function test() {
+
+    //掃描該package.json之正式相依(dependencies), 結果寫入第2參數之資料夾
+    let r = await wsd('./test/prj/package.json', './test/output')
+    console.log(r) //=> 'ok'
+
+}
+test()
+    .catch((err) => {
+        console.log(err)
+    })
+```
 
 ## 報告用語(系統名與套件說明)
 
@@ -288,3 +329,6 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 - 移除 `src/download.mjs`(`ensureTool`、`ensureAllTools`、`installVerDir`)及其深層匯入點；改用 `wsd.ensureBins()`(或深層匯入 `w-scan-dep/src/ensureBins.mjs`)，回傳 `{ [檔名]: 絕對路徑 }`，失敗時 reject 帶 `code` 之 Error。
 - ex-sbom 等執行檔之路徑由 `<fdTools>/<工具>/<版本>/…` 改為 `<快取>/<sha256>/<檔名>`，Windows 防火牆對新路徑會再詢問一次。
 - 新增相依 `wsemi`(`fsEnsureBins`)。
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-scan-dep/WScanDep.html).
