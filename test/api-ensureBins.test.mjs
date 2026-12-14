@@ -525,6 +525,27 @@ describe(`ensureBins`, function() {
             assert.strict.equal(err && err.code, 'E_OFFLINE_MISSING', err && err.message)
         })
 
+        //第909項③: 複製描述子後存取器之 this 變成轉傳用之複本(只含字串鍵之自有屬性), 依 this 取值(此處取 symbol 鍵之屬性與寫回 this)之存取器即改變結果
+        it(`should run an accessor of a plain opt with the opt of the caller as this, not with the copy handed to fsEnsureBins (the value and the write through this stay on the opt of the caller)`, async function() {
+            let cacheDir = newDir('cache')
+            let key = Symbol('wanted') //symbol 鍵不轉傳: 以 this 之複本讀得 undefined(names 為未給, 取回全部四個工具)
+            let opt = { cacheDir, fetch, mirror: '', offline: false, reads: 0, [key]: 'ex-sbom.exe' }
+            let seen = []
+            Object.defineProperty(opt, 'names', {
+                enumerable: true,
+                get() {
+                    seen.push(this)
+                    this.reads++ //寫回 this: 應落在呼叫端之 opt, 不是轉傳之複本
+                    return this[key]
+                },
+            })
+            let r = await ensureBins(opt)
+            assert.strict.deepStrictEqual(Object.keys(r), ['ex-sbom.exe'], 'names read through this[symbol] of the caller opt')
+            assert.strict.equal(seen.length, 1, 'read once, by fsEnsureBins')
+            assert.strict.equal(seen[0], opt, 'this is the opt of the caller')
+            assert.strict.equal(opt.reads, 1, 'the write through this lands on the opt of the caller')
+        })
+
         it(`should take the own properties of a Proxy opt through descriptors, never through its get trap (V4: own properties only)`, async function() {
             let cacheDir = newDir('cache')
             let gets = []

@@ -9,7 +9,7 @@
 //
 //時限之取得法(規格: 外部執行檔之存放下載校驗與離線(制式規格)§6 E5-3):
 //  單一行程取得全部工具之預算 = fsEnsureBinsBudget('bin/manifest.json', { pkgRoot: 本套件根, totalMs: BIN_TOTAL_MS }); 鏡像(W_BIN_MIRROR)與離線(W_BIN_OFFLINE)由wsemi自環境變數讀取, 與fsEnsureBins之取得同源
-//  並行(mocha --parallel之多個worker同時取得同一快取)時, 等候者最壞要先等他方(上限即該預算)、他方失敗才自行取得, 故hook時限取該預算之BIN_PARALLEL_FACTOR(2)倍
+//  並行(mocha --parallel之多個worker同時取得同一快取)時, 等候者最壞要先等他方(上限即該預算)、他方失敗才自行取得, 故hook時限取fsEnsureBinsBudget(..., { concurrent: true })之值(2×各單位預算之和＋取主幹清單之上限; 倍乘由wsemi算, 本檔不自乘)
 //  totalMs明給600000(即wsemi預設, 不縮短: 縮短會使慢速網路下之測試比實際使用更易逾時; 以最大之osv-scanner 59 MB計, 600000毫秒約需96 KB/s, 300000毫秒則需約192 KB/s); 預算與傳給fsEnsureBins之totalMs同為BIN_TOTAL_MS
 //  此為「每次嘗試都耗盡上限」之最壞情形(取得失敗多半為連線錯誤, 數秒內即reject, 不耗盡上限); 網路正常時數十秒即完成。
 //  等候他程序持有之鎖亦以同一預算為上限(他方持有者逾此仍未完成即E_LOCK_TIMEOUT); 持有者之鎖檔owner.json之limitMs即同一算式之值(api-ensureBinsLock.test.mjs以fsEnsureBinsBudget就壓縮檔與直接檔兩種形狀對照)
@@ -28,10 +28,6 @@ export const BIN_MANIFEST = 'bin/manifest.json'
 //明給wsemi fsEnsureBins與fsEnsureBinsBudget之opt.totalMs(每次下載、每批解壓之整體上限, 毫秒); 與wsemi預設同值(600000), 不縮短
 export const BIN_TOTAL_MS = 600000
 
-//並行取得之時限倍數: 等候者最壞要先等他方持有者(上限為一個預算), 他方失敗才自行取得(再一個預算)
-export const BIN_PARALLEL_FACTOR = 2
-
-
 //readBinManifest, 讀本套件之基準清單(bin/manifest.json)
 export function readBinManifest() {
     return JSON.parse(fs.readFileSync(path.join(ROOT, BIN_MANIFEST), 'utf8'))
@@ -44,9 +40,9 @@ export function binBudgetMs(o = {}, budget = fsEnsureBinsBudget) {
 }
 
 
-//binHookMs, 並行取得時hook之時限(毫秒) = BIN_PARALLEL_FACTOR × binBudgetMs
+//binHookMs, 並行取得時hook之時限(毫秒), 取自wsemi之fsEnsureBinsBudget並給concurrent: true(兩個程序競爭同一單位之最壞預算; 不自行倍乘); o與budget同binBudgetMs
 export function binHookMs(o = {}, budget = fsEnsureBinsBudget) {
-    return BIN_PARALLEL_FACTOR * binBudgetMs(o, budget)
+    return binBudgetMs({ ...o, concurrent: true }, budget)
 }
 
 
@@ -54,8 +50,8 @@ export function binHookMs(o = {}, budget = fsEnsureBinsBudget) {
 export const BIN_BUDGET_MS = binBudgetMs({ mirror: '', offline: false })
 
 
-//BIN_HOOK_MS, 取得全部工具之hook時限(毫秒), 固定為無鏡像、連網之值(並行倍數已含)
-export const BIN_HOOK_MS = BIN_PARALLEL_FACTOR * BIN_BUDGET_MS
+//BIN_HOOK_MS, 取得全部工具之hook時限(毫秒), 固定為無鏡像、連網之值(並行之最壞預算, 取自wsemi之concurrent: true)
+export const BIN_HOOK_MS = binHookMs({ mirror: '', offline: false })
 
 
 //makeTraceSink, 環境變數WSD_TEST_BINS_TRACE指定檔案時, 把wsemi之onTrace事件逐行(JSONL)附加於該檔(含pid與時刻), 供驗收「只下載一次」; 未設時回傳null(不傳onTrace)
@@ -75,7 +71,7 @@ export function makeTraceSink(fp = process.env.WSD_TEST_BINS_TRACE) {
 
 
 //ensureTestBins, 取得全部掃描工具(syft、grype、osv-scanner、ex-sbom), 回傳{ [檔名]: 絕對路徑 }
-//於mocha之before(或it)內呼叫並傳入this(ctx): 該hook之時限改為binHookMs()(fsEnsureBinsBudget之預算 × 並行倍數); opt.ensure、opt.budget供單元測試替身(ensure預設為src/ensureBins.mjs, 其實作即wsemi之fsEnsureBins; budget預設為wsemi之fsEnsureBinsBudget)
+//於mocha之before(或it)內呼叫並傳入this(ctx): 該hook之時限改為binHookMs()(fsEnsureBinsBudget並給concurrent: true之預算); opt.ensure、opt.budget供單元測試替身(ensure預設為src/ensureBins.mjs, 其實作即wsemi之fsEnsureBins; budget預設為wsemi之fsEnsureBinsBudget)
 export async function ensureTestBins(ctx, opt = {}) {
     let ensure = typeof opt.ensure === 'function' ? opt.ensure : ensureBins
     let budget = typeof opt.budget === 'function' ? opt.budget : fsEnsureBinsBudget

@@ -23,6 +23,8 @@ import { join, basename } from 'node:path'
 import wpw from 'w-playwright'
 import execProcessPortPidsSync from 'wsemi/src/execProcessPortPidsSync.mjs'
 import delay from 'wsemi/src/delay.mjs'
+import strTruncate from 'wsemi/src/strTruncate.mjs'
+import isPidAlive from 'wsemi/src/isPidAlive.mjs'
 import { SHOTS_DIR, EXSBOM_PORT_FIRST, EXSBOM_PORT_LAST } from './config.mjs'
 
 const SYS32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
@@ -196,8 +198,8 @@ export function exitReasonFromLog(text, { after = 20, maxChars = 1500 } = {}) {
     else {
         pick = lines.filter((l) => l.trim()).slice(-3)
     }
-    let s = pick.map((l) => (l.length > 300 ? `${l.slice(0, 300)}…` : l)).join('\n').trimEnd()
-    if (s.length > maxChars) s = `${s.slice(0, maxChars)}…`
+    // 超長者保留前 N 個 UTF-16 碼元再接「…」(wsemi strTruncate,刪節號沿用「…」);maxChars 須為非負整數(無效值由 strTruncate 拋錯,本檔內部呼叫皆用預設)
+    const s = strTruncate(pick.map((l) => strTruncate(l, 300, { ellipsis: '…' })).join('\n').trimEnd(), maxChars, { ellipsis: '…' })
     return s
 }
 
@@ -219,16 +221,6 @@ function describeOccupants(busy, ports) {
         const hint = [...busy.get(p)].some((pid) => /^ex-sbom/i.test(names.get(pid) || '')) ? ',為另一個 ex-sbom,可能是殘留或另一個進行中之掃描' : ''
         return `埠 ${p}:${who}${hint}`
     })
-}
-
-const isAlive = (pid) => {
-    try {
-        process.kill(pid, 0)
-        return true
-    }
-    catch (e) {
-        return e.code === 'EPERM'
-    }
 }
 
 // 讀 ex-sbom.log 之結束原因(讀不到回空字串,只用於訊息)
@@ -415,7 +407,8 @@ export async function cleanStaleWork(workRoot, log) {
     }
     for (const n of names) {
         const m = n.match(SUB_RE)
-        if (!m || isAlive(Number(m[1]))) continue
+        // 建立者行程是否仍在:wsemi isPidAlive(無效 PID〔0、超出範圍〕不探測而回 false;只有「無此行程」判為不在,其餘錯誤保守視為仍在,不誤清進行中之掃描)
+        if (!m || isPidAlive(Number(m[1]))) continue
         try {
             await rm(join(workRoot, n), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
         }

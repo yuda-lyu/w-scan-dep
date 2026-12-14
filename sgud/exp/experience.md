@@ -262,3 +262,18 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 - **判「追不出」以結果（查無路徑）而非以過程（spawn 失敗）**：無輸出、非 JSON、空樹、部分樹、套件名不可查詢全部落到同一處，不必逐一列舉失敗形態。
 - **同一份清單有兩個來源時取聯集**：待更新清單原只由 osv 之 markdown 表格取套件，報告之綜合清單取自 `osv.json`；markdown 解析不到時兩者不一致而清單靜默少列。
 - **扮演網頁服務測 `captureExSbom` 之爬取流程**：以 `process.execPath` 當 ex-sbom、`NODE_OPTIONS=--import=<替身>`（附加在既有值之後，保留斷網守門）供最小網頁（語系鈕、上傳框、`#file-tabs`、`#tab-content`），即可不連外走完真實之 headless 流程；在上傳回應前刪 `ex-sbom.log` 可重現紀錄讀不到。
+
+## 自寫寫法再核實：換 wsemi 前先量「行為差異」與「PATH 劫持」（2026-12-14，sd896 修正輪）
+
+- **評估「是否改用 wsemi 之結束行程樹函數」，先做 PATH 劫持實驗再決定**：`execProcessKillPidSync`、`execCli` 之逾時殺樹皆以裸名 `taskkill` 呼叫(依 PATH 尋找)。於 PATH 前端放一份改名為 `taskkill.exe` 之他程式(取 System32 之 `whoami.exe` 複本即可)，對不存在之 PID 呼叫：裸名回 1(真 `taskkill` 回 128)、對存在之子行程樹則殺不掉；本套件之 `join(SYS32, 'taskkill.exe')` 不受影響。夾具 `test/tools/taskkillHijack.mjs`，守門 `test/api-killTreePath.test.mjs`；變異(改為裸名)使 2 案轉紅。**劫持測試要先斷言前提**(裸名於該夾具下確實回 1)，否則 PATH 沒生效時全綠而無鑑別力。
+- **孫行程須 `detached: true`**(同全域技能 role-handler-for-command-windows §3)；測試結尾以 `procs` 集合追蹤、確認死亡後才移除，失敗時由 `afterEach` 補殺，不留孤兒。
+- **`execCli` 不等價於 `runTool`**：①逾 `maxBuffer`(以字元計，預設 1048576)不拋錯，回 `ok: true` 加 `truncated: true`，輸出被靜默截斷；本套件須完整收集或拋錯，故補「stdout 約 3 MB、stderr 約 1.5 MB、含多位元組字元、離開碼 7 全數相符」之案；②非 0 離開碼之輸出要 `keepFailOutput` 才留；③逾時殺樹同上之 PATH 問題。這些皆有探測腳本與輸出可重跑，結論「維持自寫」。
+- **`getOptReader` 之 `rd.warn`／`ropt.known` 不能取代 `warnOnce`**：其訊息含鍵名(`invalid opt.<鍵>: must be …`，未知鍵每鍵一行)，與本套件固定詞彙、警告不顯示鍵名之規則衝突；不可列舉之未知鍵亦不報。若接受訊息與鍵名輸出變動才可換(已列需裁示)。
+- **換成 wsemi 函數時，行為差異要寫進測試**：`strTruncate` 對無效 `maxChars` 拋錯(原自寫不截)；`isPidAlive` 對 pid 0 與超出範圍回「不存活」；原自寫之 `process.kill(pid, 0)` 對 pid 0 成功(視為存活)、對超出範圍者拋 `ERR_INVALID_ARG_TYPE`(視為不存活)，故只有建立者 PID 為 `0` 之子夾由保留改為清除(超出範圍者原即清除，案內一併斷言)；ESRCH 以外之錯誤(如 EPERM)保守視為存活。皆以對修前紅之案釘住。
+- **逐位置換前先釘接線**：`isPathInside(…, { includeSelf: true })` 之三個基準夾呼叫，替身記錄 `(基準夾, 路徑, 選項)` 三個引數，三案對修前紅 3 案(原為兩個引數)；「基準夾本身被拒」另保留不用替身之真實路徑案。
+- **轉傳存取器要以呼叫者之 `opt` 為 `this`**：`forwardOpt` 以描述子複製到副本時，getter 之 `this` 變成副本；包一層 `get: () => get.call(opt)` 即可。測試用 symbol 鍵與讀取計數器證明「值與經 `this` 之寫入留在呼叫者之物件上、只讀取一次」。
+- **fsEnsureBinsBudget 之並行版不是單一預算之兩倍**：`concurrent: true` ＝ 各單元預算之兩倍加取清單之上限，無鏡像時 7730000(原自乘 2 為 7760000，差 30000 毫秒＝一份取清單之上限)；比對值以 `fsEnsureBinsBudget` 本身為準，不抄數字，測試另斷言「大於單一、小於兩倍」之前提。
+- **使用者層級 npm 設定會毒化測試**：`api-wsdEntry` 自測試行程起 `npm`，使用者之 `~/.npmrc`(`include[]=dev`、假認證、registry)會被讀到；以 `npm_config_userconfig`／`npm_config_globalconfig` 指向測試夾內之空檔隔離。修前紅驗證法：臨時於使用者設定位置放毒化檔太危險，改把毒化檔放 `tmp/` 並把 `npm_config_userconfig` 指向它，跑修前之測試檔 13 案紅、修後 31 案綠。
+- **同機並行之他套件測試會占用固定埠，造成假紅**：`api-ensureBins` 之夾具伺服器固定埠 8981，同機另有兩個套件之測試亦用 8981(其一從 8981 起找空埠，另一為單一固定埠)；兩輪全套之 `api-ensureBins` 之 `before` 因 `EADDRINUSE` 失敗(其餘 586 案綠、`api-ensureBins` 之 23 案未跑)，與本輪改動無關。辨識法：輪詢 `netstat -ano` 之 127.0.0.1:8981 監聽者，抓到即以 WMI 查其命令列與父行程(`tmp/` 下之 `watch8981.mjs`、`wait-free8981.mjs` 為一次性腳本，結案已清)；對策：起全套前等 8981 連續空閒約 15 秒再起(收尾後該輪全綠)，並於紀錄中寫明「埠衝突，重跑」，不改產品、不 kill 非自己起之行程。後續宜將夾具埠改為 `listen(0)`(全域測試規範之首選)，屬另案。
+- **離線全套要先接守門才跑任何一次基準**：首次基準若未預載攔截(拒絕非迴圈之 `net`／`dns`、代理指向本機未開之埠、`W_BIN_OFFLINE=1`)，會對外發出真實請求；守門腳本自驗後(`.invalid` 主機被擋且有紀錄)再跑，輪末以紀錄筆數為 0 為證(`guard records: 0`)。
+- **測試起子行程之防掛時限要以「全機滿載」而非閒置耗時訂**（發布前全套）：`api-reportDate` 之每案子行程連續掃描 7 次，閒置約 20～30 秒、時限 120 秒；同機三個套件之測試並行、CPU 約 97% 時，兩案耗 80、94 秒，一案逾時而紅。先以改動前後兩版交替各跑數次（改動前 29.6、20.8 秒，改動後 25.8、21.3 秒）確認不是程式變慢，才放寬時限為 10 分鐘（只防掛，斷言不變）；mocha 之時限須大於子行程之時限，逾時時才會由輔助函數結束子行程並附輸出。

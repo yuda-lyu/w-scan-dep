@@ -65,11 +65,22 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     let fetchBak = null
     let spawnBak = null
     let spawnSyncBak = null
+    let npmCfgBak = {}
 
     before(async function() {
         fs.rmSync(fdt, { recursive: true, force: true })
         fs.mkdirSync(path.join(fdt, 'prj'), { recursive: true })
         fs.writeFileSync(fpIn, JSON.stringify({ name: 'prj', version: '1.0.0', dependencies: {} }))
+
+        //隔離開發機之使用者層與全域 npm 設定(~/.npmrc 等): 兩者指向本案暫存夾之空檔, 使 npm config list 與 npm install 不讀其倉庫位址或憑證而改變各案之結果;
+        //需自訂設定之案(如registry設定之describe)於其 withEnv 內另指檔, 結束後回到此處之空檔; after 還原
+        for (let k of ['npm_config_userconfig', 'npm_config_globalconfig']) {
+            let fp = path.join(fdt, 'npmrc-isolated', `${k}.npmrc`)
+            fs.mkdirSync(path.dirname(fp), { recursive: true })
+            fs.writeFileSync(fp, '')
+            npmCfgBak[k] = process.env[k]
+            process.env[k] = fp
+        }
         A = makeRelease(path.join(fdt, 'work'), { 'syft': '9.9.9', 'grype': '8.8.8', 'osv-scanner': '7.7.7', 'ex-sbom': '0.2.0' })
         putMirror(mirror, A.manifest, A.finals)
         makeFakePkg(fdPkg, A.manifest)
@@ -133,6 +144,14 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         cp.spawn = spawnBak
         cp.spawnSync = spawnSyncBak
         syncBuiltinESMExports()
+        for (let k of Object.keys(npmCfgBak)) {
+            if (npmCfgBak[k] === undefined) {
+                delete process.env[k]
+            }
+            else {
+                process.env[k] = npmCfgBak[k]
+            }
+        }
         fs.rmSync(fdt, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     })
 

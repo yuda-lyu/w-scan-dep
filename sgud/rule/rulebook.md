@@ -26,6 +26,7 @@
 | R-SCAN-RESULT-01 | 掃描工具結果檔讀不到、解析失敗或非該工具之結果即失敗,不以空清單代替;osv-scanner 兩次皆 128 且無輸出檔為唯一合法之無結果(排程第 894 項) | 本檔 |
 | R-UPDATELIST-01 | 追不出引入路徑之套件明列(清單與 `updateList.untraced`),不略過、不稱無需更新;「外部工具失敗而呈現為無事」之站點全集(排程第 894 項續) | 本檔 |
 | R-WSEMI-REUSE-01 | 存在性判定、數字字串、逾時競速、延遲、JSON 讀檔、自有屬性讀取等用 wsemi 既有函數,不自寫;未換者與理由(排程第 894 項) | 本檔 |
+| R-TREEKILL-PATH-01 | 結束子行程樹(`killTree`、`stopChild`)一律以 `System32` 之絕對路徑呼叫 `taskkill.exe`,不經 PATH 以裸名尋找;PATH 前端有同名假檔時仍須結束根行程與 detached 孫行程(2026-12-14) | 本檔 |
 | 改動範圍 → 瀏覽器／連網測試檔 | 改哪些檔時須跑哪些瀏覽器與連外測試,離線輪次之作法 | 本檔末 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
@@ -48,7 +49,7 @@
 10. **測試取得外部執行檔:集中取得、時限對齊下載預算、跨程序只下載一次**(排程第 632 項,A 類第二批,2026-11-25;規格 §6 E5、§8 T9 使用端條):`mocha --parallel` 之各 worker 為不同行程,需要真執行檔之測試(約 170 MB)首次各自下載會重複且互搶(修前實測:`WScanDep.test.mjs` 與 `api-scanScope.test.mjs` 同時啟動、空快取,syft 下載 2 次/2 行程,而 16 案全綠——全綠不證明只下載一次).
     ① `package.json` 宣告 `wsemi` `^1.9.76` 以上(1.9.75 起 `fsEnsureBins` 跨程序鎖:同一快取只下載一次,他方等候後讀快取;進度事件 `wait`,觀察事件〔`onTrace`〕`lock-wait`、`lock-takeover`;1.9.76 起另有 `fsEnsureBinsBudget`,見 ③).本套件測試與 `src` 皆自 `wsemi/src/fsEnsureBins.mjs`(原始碼)取得,**不經 `dist`**(`dist` 之 UMD 內嵌其建置時之 wsemi,使用端升 wsemi 對其無效,`npm ls` 顯示 deduped 亦會誤導).
     ② **唯一取得點** `test/tools/binsAcquire.mjs` 之 `ensureTestBins(this)`:一次取齊全部 4 個工具(不分檔各取其需),需要真執行檔之測試檔於 `before` 呼叫——`WScanDep.test.mjs` 之 `WScanDep`(其 `wsd` 於 `it` 內隱式取得,須在其前備妥)與 `captureExSbom` 兩個 describe、`api-scanScope.test.mjs` 之獨立 `before`、`unit-runOsv.test.mjs` 之巢狀 describe `with the real osv-scanner`(原只找舊版遺留之 `test/output/tools` 並於找不到時 `this.skip()`,發布包解開之目錄等乾淨環境靜默不跑該案,2026-11-25 發布包配置全套得 1 pending 而發現).任何測試不得因缺工具而 `skip`,亦不得自舊路徑 `test/output/tools` 找工具(`unit-binsAcquire` 掃描).其他測試檔與 `test/tools/` 不得靜態匯入 `src/ensureBins.mjs`(以假套件根複本＋本機假伺服器驗證取得行為者〔`api-ensureBins`、`api-wsdEntry`、`api-ensureBinsLock`〕為動態匯入複本,不在此限).取得失敗即該 hook 紅,不以 `skip` 掩蓋.
-    ③ **時限取自 wsemi 之 `fsEnsureBinsBudget`、並行取兩倍,不自寫算式**(排程第 633 項,2026-11-25;規格 §6 E5-3):`binsAcquire.mjs` 之 `binBudgetMs(o)`＝`fsEnsureBinsBudget('bin/manifest.json', { ...o, pkgRoot: 本套件根, totalMs: BIN_TOTAL_MS })`(與 `src/ensureBins.mjs` 交給 `fsEnsureBins` 者同一份清單、同一套件根;鏡像 `W_BIN_MIRROR` 與離線 `W_BIN_OFFLINE` 由 wsemi 自環境變數讀取,與取得同源);`binHookMs(o)`＝`BIN_PARALLEL_FACTOR`(2)× 該值,即 `ensureTestBins` 設給 hook 之時限.**並行倍數**:`mocha --parallel` 之等候者最壞要先等他方持有者(上限即一個預算)、他方失敗才自行取得(再一個預算),故 hook 取兩倍.`totalMs` 明給 600000＝wsemi 預設,不縮短(縮短會使慢網路下之測試比實際使用更易逾時,最大之 osv-scanner 59 MB 於 600000 毫秒約需 96 KB/s、300000 毫秒則需約 192 KB/s);預算與傳給 `fsEnsureBins` 之 `totalMs` 同為 `BIN_TOTAL_MS`.固定值(無鏡像、連網)供對照:`BIN_BUDGET_MS`＝3880000 毫秒(約 64.7 分鐘,含取主幹清單之 `stallMs` 30000)、`BIN_HOOK_MS`＝7760000;有鏡像 7480000(單一行程).此為每次嘗試皆耗盡上限之最壞情形(取得失敗多為連線錯誤,數秒內即 reject),網路正常時數十秒;不沿用 mocha 之 180 秒.**本庫測試端不再有自寫算式**(原 `calcBinBudgetMs`、`BIN_STALL_MS`、`BIN_KILL_WAIT_MS` 已移除;`unit-binsAcquire` 掃描 `test/` 與 `test/tools/` 之非註解行不得含 `KILL_WAIT`、`Math.min(…totalMs`、`calcBinBudgetMs`、`lockBudget(` 等算式特徵).預算函式與鎖之對照以行為驗證:`api-ensureBinsLock` 讀持有者鎖檔 `owner.json` 之 `limitMs`(wsemi 實際用之 `lockBudget`),其值之集合(壓縮檔與直接檔各一形狀、`totalMs` 取非預設值)等於 `fsEnsureBinsBudget`(離線、單檔清單)對各檔所求值之集合——此為參照,非算式.
+    ③ **時限取自 wsemi 之 `fsEnsureBinsBudget`、並行取其 `concurrent: true`,不自寫算式亦不自乘倍數**(排程第 633 項,2026-11-25,2026-12-14 由「自乘 2」改為 `concurrent: true`;規格 §6 E5-3):`binsAcquire.mjs` 之 `binBudgetMs(o)`＝`fsEnsureBinsBudget('bin/manifest.json', { ...o, pkgRoot: 本套件根, totalMs: BIN_TOTAL_MS })`(與 `src/ensureBins.mjs` 交給 `fsEnsureBins` 者同一份清單、同一套件根;鏡像 `W_BIN_MIRROR` 與離線 `W_BIN_OFFLINE` 由 wsemi 自環境變數讀取,與取得同源);`binHookMs(o)`＝`binBudgetMs({ ...o, concurrent: true })`(`fsEnsureBinsBudget` 之並行版,`BIN_PARALLEL_FACTOR` 與自乘 2 已移除),即 `ensureTestBins` 設給 hook 之時限.**並行**:`mocha --parallel` 之等候者最壞要先等他方持有者(上限即一個預算)、他方失敗才自行取得(再一個預算),`concurrent: true` 即涵蓋此情形(wsemi 之算法為各單元預算之兩倍加取清單之上限,故略小於把單一預算自乘 2,差 30000 毫秒).`totalMs` 明給 600000＝wsemi 預設,不縮短(縮短會使慢網路下之測試比實際使用更易逾時,最大之 osv-scanner 59 MB 於 600000 毫秒約需 96 KB/s、300000 毫秒則需約 192 KB/s);預算與傳給 `fsEnsureBins` 之 `totalMs` 同為 `BIN_TOTAL_MS`.固定值(無鏡像、連網)供對照:`BIN_BUDGET_MS`＝3880000 毫秒(約 64.7 分鐘,含取主幹清單之 `stallMs` 30000)、`BIN_HOOK_MS`＝7730000(約 128.8 分鐘;原自乘 2 為 7760000);有鏡像單一行程 7480000、並行 14930000.此為每次嘗試皆耗盡上限之最壞情形(取得失敗多為連線錯誤,數秒內即 reject),網路正常時數十秒;不沿用 mocha 之 180 秒.**本庫測試端不再有自寫算式**(原 `calcBinBudgetMs`、`BIN_STALL_MS`、`BIN_KILL_WAIT_MS` 已移除;`unit-binsAcquire` 掃描 `test/` 與 `test/tools/` 之非註解行不得含 `KILL_WAIT`、`Math.min(…totalMs`、`calcBinBudgetMs`、`lockBudget(` 等算式特徵).預算函式與鎖之對照以行為驗證:`api-ensureBinsLock` 讀持有者鎖檔 `owner.json` 之 `limitMs`(wsemi 實際用之 `lockBudget`),其值之集合(壓縮檔與直接檔各一形狀、`totalMs` 取非預設值)等於 `fsEnsureBinsBudget`(離線、單檔清單)對各檔所求值之集合——此為參照,非算式.
     ④ **真 `npm install` 保留**:`api-scanScope.test.mjs`、`WScanDep.test.mjs` 屬本套件核心功能(掃描已安裝之依賴)之整合測試,不以假 registry 取代;需連 registry(`npm_config_registry` 所指者),**網路不穩時會紅**(README〈測試之網路需求〉).
     ⑤ **驗收以事件為準**:清空 `bin-cache/`(先確認無目錄連結)後平行跑全套,設 `WSD_TEST_BINS_TRACE=<檔>` 並以 `node test/tools/binsTrace.mjs <檔>` 判讀各工具 `download` 恰 1 次(離開碼 0);另以伺服器端請求計數(`api-ensureBinsLock`)與 `fetch` 起始計數為旁證.
 
@@ -495,7 +496,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 ### 規則(程式碼須長成什麼樣)
 
 1. 「某路徑是否嚴格位於某資料夾內」一律用 wsemi `isPathInside(基準夾, 路徑)`(自原始碼 `wsemi/src/isPathInside.mjs` 匯入;須 `wsemi` ≥ 1.9.86);`src/`、`test/`、`toolg/` 不另寫分段比對(`relative` 之 `..`／`sep`／`isAbsolute` 判斷)或字串前綴比對(`p.startsWith(dir)`).
-2. 「基準夾本身亦算在內」寫為 `isPathInside(b, p) || relative(b, p) === ''`.名稱以 `..` 起首之子項(如 `..foo`)在內.
+2. 「基準夾本身亦算在內」寫為 `isPathInside(b, p, { includeSelf: true })`(2026-12-14 起;原為 `isPathInside(b, p) || relative(b, p) === ''`),不另寫同一路徑之第二套判定(`path.relative`)——`src/layout.mjs` 不再匯入 `relative`.名稱以 `..` 起首之子項(如 `..foo`)在內.接線以 `test/unit-layout.test.mjs` 與 `test/tools/layoutWiringChild.mjs` 之替身記錄第三引數釘住(三個基準夾皆問過、皆帶 `{ includeSelf: true }`);「基準夾本身被拒」之真實路徑案仍有(不用替身).
 
 ### 盤點指令與站點全集
 
@@ -513,7 +514,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | `test/WScanDep.test.mjs`(ex-sbom 讀取之副本位於本次工作目錄內) | 已套(規則 1) |
 | `test/unit-binManifest.test.mjs` 對 `npm pack` 清單之 `startsWith('bin/')` 等 | 刻意不套(包內以 `/` 分隔之相對名稱分類,非檔案系統路徑) |
 | 網址、SBOM 識別碼、套件與標籤名稱、訊息字串、命令列參數、環境變數名、點檔名(`startsWith('.')`)之前綴判斷 | 刻意不套(非路徑內判定) |
-| `relative(` 之 `src/layout.mjs`(同一路徑)、`test/unit-pwOnly.test.mjs`(顯示用相對路徑)、`test/unit-layout.test.mjs`(組相對路徑案) | 刻意不套(非分段比對) |
+| `relative(` 之 `test/unit-pwOnly.test.mjs`(顯示用相對路徑)、`test/unit-layout.test.mjs`(組相對路徑案) | 刻意不套(非分段比對);`src/layout.mjs` 已無 `relative`(2026-12-14) |
 
 ### 對應測試
 
@@ -823,10 +824,45 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | 讀 JSON 檔 | `fsReadJson` | `scan.mjs`、`toolVersions.mjs` |
 | 子物件只讀自有屬性 | `getOptReader(…).read` | `scanOpt.mjs`(`packageNotes` 與其各 entry) |
 | 一般物件判定 | `isPlainObj`(R-PLAINOBJ-01) | `npmRegistry.mjs` |
+| 路徑位於資料夾內(含基準夾本身) | `isPathInside(b, p, { includeSelf: true })`(R-PATHIN-01 規則 2) | `layout.mjs` `assertToolsOutside`(2026-12-14) |
+| 字串截斷(UTF-16 碼元,刪節號 `…`) | `strTruncate(s, n, { ellipsis: '…' })`(`maxChars` 非有限正整數者改為拋錯,原自寫為不截或不當截) | `exsbom.mjs` `exitReasonFromLog`(單行 300、總長 `maxChars`;2026-12-14) |
+| 行程是否存活 | `isPidAlive`(pid 0、超出範圍者視為不存活,ESRCH 以外之錯誤保守視為存活) | `exsbom.mjs` `cleanStaleWork`(原自寫 `process.kill(pid, 0)` 對 pid 0 成功而視為存活,建立者 PID 為 0 之子夾由保留改為清除;超出範圍者原即清除;2026-12-14) |
 
-刻意不換:①`taskkill`／`netstat` 等以 `System32` 絕對路徑啟動(`execProcessKillPid` 以 PATH 尋找,絕對路徑屬加固;主控裁定);②`exsbom.mjs` `portListeners` 以 `onTrace` 之 `settle.msg` 取失敗原因,不改 `returnDetail`(其對埠號不合法與 `opt` 不可讀仍回 `null` 而無訊息);③`install.mjs` 之 `readJsonIfExists`(需分「不存在」與其他錯誤碼);④`exsbom.mjs` 讀 SBOM 之 `JSON.parse`(盤查未列,本即拋錯);⑤需 wsemi 擴充者(`killTree`、`runTool`／`npm ls`、截斷、`layout` 之含自身內含判定、`warnOnce`)另輪處理.
+刻意不換:①`taskkill`／`netstat` 等以 `System32` 絕對路徑啟動(`execProcessKillPid` 以 PATH 尋找,絕對路徑屬加固;主控裁定);②`exsbom.mjs` `portListeners` 以 `onTrace` 之 `settle.msg` 取失敗原因,不改 `returnDetail`(其對埠號不合法與 `opt` 不可讀仍回 `null` 而無訊息);③`install.mjs` 之 `readJsonIfExists`(需分「不存在」與其他錯誤碼);④`exsbom.mjs` 讀 SBOM 之 `JSON.parse`(盤查未列,本即拋錯);⑤(2026-12-14 逐項核實,取代原「需擴充者另輪處理」)截斷、`layout` 之含自身內含判定已換(見上表);其餘維持自寫,理由與證據:`killTree`／`stopChild`(R-TREEKILL-PATH-01,wsemi 之 `execProcessKillPidSync` 與 `execCli` 以裸名 `taskkill` 由 PATH 尋找,PATH 前端有同名檔時殺不掉子行程樹;本套件以 `System32` 絕對路徑呼叫)、`runTool`／`npm ls`(`execCli` 逾 `maxBuffer` 時回 `ok: true` 加 `truncated: true` 靜默截斷,逾時殺樹亦經裸名 `taskkill`;本套件須完整收集輸出並於逾出時拋錯)、`scanOpt.mjs` 之 `warnOnce`(`getOptReader` 之 `rd.warn` 訊息為 `invalid opt.<鍵>: must be …`、`ropt.known` 每個未知鍵一行且含鍵名,與本套件固定詞彙及不顯示鍵名之規則衝突;不可列舉之未知鍵亦不報)、`WScanDep.mjs` 之路徑參數檢查(訊息 `must be a non-empty string` 與 wsemi 之 `must be a non-blank string` 逐字不同)、`npmRegistry.mjs` 之 `cleanRegistryUrl`(wsemi `isHttpUrl` 較 `new URL` 嚴:拒 `http:host`、`http:/host`、反斜線、前後空白、`https:///x`,會改變合法輸入之處置).
 
 語意備註:Windows(Node v24.22.1 實測)之 `fs.access` 本即不跟進 junction,與 `fsExists` 同回「存在」;`fs.existsSync`／`stat` 才跟進.檔案符號連結本機無建立權限,未實測.
+
+## R-TREEKILL-PATH-01 結束子行程樹:`taskkill.exe` 以 System32 絕對路徑呼叫
+
+來源:2026-12-14 評估是否改用 wsemi `execProcessKillPidSync` 取代 `killTree`／`stopChild`,結論不改,並以測試鎖住「不得退為裸名」.
+
+### 規則(程式碼須長成什麼樣)
+
+1. `src/proc.mjs` 之 `killTree` 與 `src/exsbom.mjs` 之 `stopChild` 以 `join(SYS32, 'taskkill.exe')`(`SYS32` 取自 `SystemRoot`／`windir` 下之 `System32`)呼叫,**不得**以裸名 `taskkill` 呼叫:裸名經 PATH(及目前目錄)尋找,PATH 前端有同名可執行檔時被劫持,殺不掉子行程樹,且被判為「已結束」之路徑上不會有任何錯誤訊息.
+2. 離開碼 128(`taskkill` 找不到該行程,多為時限邊界上子行程剛好自行結束)視為正常,由 `waitChild` 處理;`killNote` 只於 `gone && killStatus === 0` 寫「已結束…子行程樹」,否則寫「未確認成功」與離開碼.
+3. 上限時間(`timeoutMsFromEnv`、`within`)不變.
+
+### 為何不換 wsemi `execProcessKillPidSync`／`execCli`
+
+實測(PATH 前端放一份改名為 `taskkill.exe` 之他程式):wsemi 之同步結束函數與 `execCli` 逾時殺樹皆以裸名呼叫,結果為 `{ ok: false, code: 1 }` 且行程仍在;本套件之 `killTree` 回 0、根行程與 detached 孫行程皆結束.待 wsemi 改以 `System32` 絕對路徑呼叫後可重評(見 `sgud/feedback/feedback.md`).
+
+### 盤點指令與站點全集
+
+| 盤點指令(可重跑) | 預期 |
+| --- | --- |
+| Grep `taskkill` 於 `src/` | 非註解之命中只有 `proc.mjs`(`killTree`)與 `exsbom.mjs`(`stopChild`)之 `join(SYS32, 'taskkill.exe')`,無裸名 |
+
+### 測試
+
+| 項目 | 測試檔 |
+| --- | --- |
+| 前提:PATH 前端假檔使裸名 `taskkill` 對不存在之 PID 回 1(真者回 128);絕對路徑不受影響 | `test/api-killTreePath.test.mjs` |
+| `killTree` 於劫持之 PATH 下回 0,結束根行程與 detached 孫行程 | 同上 |
+| `runTool` 逾時於劫持之 PATH 下訊息為「已結束…子行程樹」,無「未確認成功」,孫行程已結束 | 同上 |
+| `stopChild` 於劫持之 PATH 下仍結束 ex-sbom 假子行程樹 | `test/api-exsbomPort.test.mjs`(sd777 案之 PATH 劫持變體) |
+| 共用夾具(假 `taskkill.exe`、臨時 PATH、孫行程腳本、存活判定) | `test/tools/taskkillHijack.mjs` |
+
+變異:將 `killTree` 或 `stopChild` 改為裸名 `taskkill`,上列案轉紅(2026-12-14 實跑,各還原後回綠).執行:`npx mocha --no-parallel "test/api-killTreePath.test.mjs" "test/api-exsbomPort.test.mjs" --timeout 180000`.
 
 ## 改動範圍 → 瀏覽器／連網測試檔
 

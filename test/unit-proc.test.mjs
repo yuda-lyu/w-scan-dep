@@ -1,5 +1,6 @@
 import assert from 'assert'
 import { EventEmitter } from 'events'
+import { spawn } from 'child_process'
 import { runTool, timeoutMsFromEnv, fmtMs, within, waitChild, killNote } from '../src/proc.mjs'
 
 
@@ -108,6 +109,13 @@ describe('proc', function() {
             assert.strict.deepStrictEqual(r, { timedOut: false, code: 7, error: null })
         })
 
+        //SD-B1: 真實行程於時限內自行結束 → 不報逾時(不依賴 taskkill 找不到行程之 128 判斷; 該分支見上案之替身)
+        it('真實子行程於時限內自行結束: 回傳其離開碼, 不報逾時', async function() {
+            let child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(4), 200)'], { stdio: 'ignore', windowsHide: true })
+            let r = await waitChild(child, 30000, 'exit')
+            assert.strict.deepStrictEqual(r, { timedOut: false, code: 4, error: null })
+        })
+
         it('killNote: 已確認結束時寫「已結束…子行程樹」, 否則寫「未確認成功」與 taskkill 離開碼', function() {
             assert.strict.strictEqual(killNote({ gone: true, killStatus: 0, pid: 5 }, '安裝'), '已結束安裝子行程樹')
             assert.strict.strictEqual(killNote({ gone: true, killStatus: 0, pid: 5 }, ' syft '), '已結束 syft 子行程樹')
@@ -149,6 +157,26 @@ describe('proc', function() {
             let err = await runTool('C:\\w-scan-dep-not-exist\\tool.exe', [], opt).then(() => null, (e) => e)
             assert.strict.ok(err instanceof Error)
             assert.strict.match(err.message, /^tool 執行錯誤: /)
+        })
+
+        //SD-B2: runTool 維持自寫(不改 wsemi execCli): 輸出遠大於 1 MB 時須完整收集, 不截斷、不拋錯(execCli 預設 maxBuffer 為字元數, 超出時 ok 仍為 true 而只標 truncated)
+        it('輸出遠大於 1 MB 仍完整收集(stdout 約 3 MB、stderr 約 1.5 MB, 含多位元組字元; 位元組數與內容皆相符), 離開碼照回', async function() {
+            let unit = '中文abc0123456789\n'
+            let n = (bytes) => Math.ceil(bytes / Buffer.byteLength(unit))
+            let want = { out: unit.repeat(n(3000000)), err: unit.repeat(n(1500000)) }
+            assert.strict.ok(Buffer.byteLength(want.out) > 1048576 * 2 && Buffer.byteLength(want.err) > 1048576, '前提: 輸出遠大於 1 MB')
+            let code = [
+                `const u = ${JSON.stringify(unit)}`,
+                `process.stdout.write(u.repeat(${n(3000000)}))`,
+                `process.stderr.write(u.repeat(${n(1500000)}))`,
+                'process.exitCode = 7',
+            ].join(';')
+            let r = await runTool(node, ['-e', code], { ...opt, timeoutMs: 50000 })
+            assert.strict.strictEqual(r.status, 7)
+            assert.strict.strictEqual(Buffer.byteLength(r.stdout), Buffer.byteLength(want.out))
+            assert.strict.strictEqual(Buffer.byteLength(r.stderr), Buffer.byteLength(want.err))
+            assert.strict.ok(r.stdout === want.out, 'stdout 內容不符')
+            assert.strict.ok(r.stderr === want.err, 'stderr 內容不符')
         })
 
         it('輸出超過 maxBuffer 即結束子行程並拋「執行錯誤」(子行程確已結束才拋)', async function() {

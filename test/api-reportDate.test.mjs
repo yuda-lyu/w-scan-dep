@@ -8,8 +8,12 @@ import { runDateChild } from './tools/runDateChild.mjs'
 //R-DATE-01: 報告日期(result.json之date、result.md之掃描日期、待更新套件.md之產生日期)為執行主機本地之日曆日, 格式YYYY-MM-DD(年份4位補零),
 //取自wsemi nowDay2str。語意依主機時區(本機日), 不是UTC日; 以子行程之env.TZ指定時區、固定「現在」之時刻驗之(R-DATE-01 盤點與對應測試)
 //掃描工具、npm install以替身(test/tools/wsdStubs.mjs), W_BIN_MIRROR指本機資料夾、W_BIN_OFFLINE=1, 不連外網
+//CHILD_TIMEOUT_MS: 每案之子行程連續掃描7次(各次照常起npm config list), 閒置時約20至30秒, 全機CPU滿載時曾逾120秒(2026-12-14);
+//只作防掛之上限(非效能要求), 故放寬為10分鐘; mocha之時限須大於它, 使逾時由runDateChild結束子行程並附其輸出
+const CHILD_TIMEOUT_MS = 600000
+
 describe(`WScanDep report date (R-DATE-01)`, function() {
-    this.timeout(180000)
+    this.timeout(CHILD_TIMEOUT_MS + 60000)
 
     let fdt = path.resolve('./test/_tmp/reportDate')
     let fdPkg = path.join(fdt, 'pkg')
@@ -45,7 +49,7 @@ describe(`WScanDep report date (R-DATE-01)`, function() {
 
     let run = (tz, name, o) => {
         let spec = { mode: 'wsd', entry: path.join(fdPkg, 'src/WScanDep.mjs'), fpIn, fdOut: path.join(fdt, name), spdx: path.resolve('./test/fixtures/cycle.spdx.json'), ...o }
-        return runDateChild(tz, spec, { env: { ...env, W_BIN_CACHE: path.join(fdt, `cache-${name}`) } })
+        return runDateChild(tz, spec, { env: { ...env, W_BIN_CACHE: path.join(fdt, `cache-${name}`) }, timeoutMs: CHILD_TIMEOUT_MS })
     }
 
     //每次掃描於取得日期後模擬跨午夜(advanced): 三個輸出仍為同一日

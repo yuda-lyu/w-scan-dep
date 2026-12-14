@@ -10,10 +10,10 @@ import { withEnv } from './tools/fakeBins.mjs'
 import { ROOT as PKG_ROOT } from '../src/config.mjs'
 
 //以命名空間取用: 取得工具缺少某匯出時, 只有用到它之案例個別轉紅(而非整檔無法載入)
-const { BIN_MANIFEST, BIN_TOTAL_MS, BIN_PARALLEL_FACTOR, BIN_BUDGET_MS, BIN_HOOK_MS, binBudgetMs, binHookMs, readBinManifest, ensureTestBins, makeTraceSink } = acq
+const { BIN_MANIFEST, BIN_TOTAL_MS, BIN_BUDGET_MS, BIN_HOOK_MS, binBudgetMs, binHookMs, readBinManifest, ensureTestBins, makeTraceSink } = acq
 
 
-//規則帳本 R-BIN-ENSURE-01 規則 10: 測試取得外部執行檔(合計約170 MB)之方式——集中取得、時限取自 wsemi 之 fsEnsureBinsBudget(並行取兩倍)、跨程序只下載一次(wsemi 1.9.75 起之 fsEnsureBins 鎖)
+//規則帳本 R-BIN-ENSURE-01 規則 10: 測試取得外部執行檔(合計約170 MB)之方式——集中取得、時限取自 wsemi 之 fsEnsureBinsBudget(並行給 concurrent: true, 不自乘)、跨程序只下載一次(wsemi 1.9.75 起之 fsEnsureBins 鎖)
 //本檔不連網: 驗證取得工具之時限取得法、參數、事件記錄與判讀、各測試檔之接線, 以及實際執行之取得函式為帶鎖之 wsemi(跨程序只下載一次之行為, 與預算函式和鎖之持有上限之對照, 見 api-ensureBinsLock.test.mjs)
 describe('test acquisition of the external executables (binsAcquire)', function() {
     this.timeout(60000)
@@ -76,17 +76,20 @@ describe('test acquisition of the external executables (binsAcquire)', function(
 
     describe('the time limit comes from wsemi fsEnsureBinsBudget (no own formula) and covers parallel acquisition, not the 180 seconds of mocha', function() {
 
-        //規格 外部執行檔之存放下載校驗與離線(制式規格) §6 E5-3: 使用端測試之首次取得時限以 fsEnsureBinsBudget 求得、不自寫算式; 並行時最壞約為兩倍, before 時限取兩倍
-        it(`should take BIN_BUDGET_MS from fsEnsureBinsBudget over this package's bin/manifest.json with the explicit totalMs 600000 (the wsemi default, not shortened), and BIN_HOOK_MS as 2 times of it (parallel acquisition)`, function() {
+        //規格 外部執行檔之存放下載校驗與離線(制式規格) §6 E5-3: 使用端測試之首次取得時限以 fsEnsureBinsBudget 求得、不自寫算式; 並行(兩個程序競爭同一單位)之最壞預算由其 opt.concurrent 給出, 使用端不自乘
+        it(`should take BIN_BUDGET_MS from fsEnsureBinsBudget over this package's bin/manifest.json with the explicit totalMs 600000 (the wsemi default, not shortened), and BIN_HOOK_MS from the same call with concurrent: true (parallel acquisition, not multiplied here)`, function() {
             let at = (o) => fsEnsureBinsBudget('bin/manifest.json', { pkgRoot: PKG_ROOT, ...o })
             let want = at({ totalMs: 600000, mirror: '', offline: false })
+            let wantHook = at({ totalMs: 600000, mirror: '', offline: false, concurrent: true })
+            //前提: 並行版 ≠ 單一程序版之 2 倍(取主幹清單之上限只算一次、不乘 2), 且大於單一程序版; 否則「取自 concurrent」與「自乘 2」分不出
+            assert.strict.ok(wantHook > want && wantHook < 2 * want, `wantHook=${wantHook} want=${want}`)
             assert.strict.equal(BIN_MANIFEST, 'bin/manifest.json')
             assert.strict.equal(BIN_TOTAL_MS, 600000)
-            assert.strict.equal(BIN_PARALLEL_FACTOR, 2)
+            assert.strict.equal(acq.BIN_PARALLEL_FACTOR, undefined, '不自乘: 無倍數常數')
             assert.strict.equal(BIN_BUDGET_MS, want)
-            assert.strict.equal(BIN_HOOK_MS, 2 * want)
+            assert.strict.equal(BIN_HOOK_MS, wantHook)
             assert.strict.equal(binBudgetMs({ mirror: '', offline: false }), want)
-            assert.strict.equal(binHookMs({ mirror: '', offline: false }), 2 * want)
+            assert.strict.equal(binHookMs({ mirror: '', offline: false }), wantHook)
             //totalMs 即 wsemi 預設(不縮短): 不給 totalMs 時預算相同; 縮短則預算變小(前提: 此式對 totalMs 敏感, 上列相等才有鑑別力)
             assert.strict.equal(at({ mirror: '', offline: false }), want)
             assert.strict.ok(at({ totalMs: 300000, mirror: '', offline: false }) < want)
@@ -103,7 +106,7 @@ describe('test acquisition of the external executables (binsAcquire)', function(
             assert.strict.equal(await withEnv(env(undefined, undefined), () => binBudgetMs()), online)
             assert.strict.equal(await withEnv(env('C:\\somewhere', undefined), () => binBudgetMs()), withMirror)
             assert.strict.equal(await withEnv(env(undefined, '1'), () => binBudgetMs()), offline)
-            assert.strict.equal(await withEnv(env('C:\\somewhere', undefined), () => binHookMs()), 2 * withMirror)
+            assert.strict.equal(await withEnv(env('C:\\somewhere', undefined), () => binHookMs()), at({ mirror: 'C:\\somewhere', offline: false, concurrent: true }))
         })
 
         it(`should let an error of the budget function through, not guess a number (the budget function validates the manifest and options itself)`, function() {
@@ -117,7 +120,7 @@ describe('test acquisition of the external executables (binsAcquire)', function(
 
         it(`should keep no own copy of the budget formula on the test side (the only source is fsEnsureBinsBudget imported from the wsemi source), and use the same manifest as src/ensureBins.mjs`, function() {
             //自寫算式之特徵: 持鎖/下載預算之組成項、舊函式名與常數(註解行不算)
-            let own = /KILL_WAIT|SLACK_MS|STALL_MS|Math\.min\(\s*\w*[tT]otalMs|Math\.min\([^)]*,\s*60000\s*\)|calcBinBudgetMs|lockBudget\(|unitBudget\(/
+            let own = /KILL_WAIT|SLACK_MS|STALL_MS|Math\.min\(\s*\w*[tT]otalMs|Math\.min\([^)]*,\s*60000\s*\)|calcBinBudgetMs|lockBudget\(|unitBudget\(|BIN_PARALLEL_FACTOR|\b2\s*\*\s*(?:bin|BIN|budget)|(?:bin|BIN|budget)\w*\s*\*\s*2\b/
             let codeOf = (src) => src.split(/\r?\n/).filter((v) => !/^\s*\/\//.test(v)).join('\n')
             let hits = []
             let self = 'unit-binsAcquire.test.mjs'
@@ -165,7 +168,7 @@ describe('test acquisition of the external executables (binsAcquire)', function(
         }
         let clean = { WSD_TEST_BINS_TRACE: undefined, W_BIN_MIRROR: undefined, W_BIN_OFFLINE: undefined }
 
-        it(`should set the hook time limit to 2 times of what the budget function returns, ask it with the same manifest, package root and totalMs as the acquisition, pass totalMs only to ensure, and return the paths`, async function() {
+        it(`should set the hook time limit to what the budget function returns for concurrent: true (no multiplication here), ask it with the same manifest, package root and totalMs as the acquisition, pass totalMs only to ensure, and return the paths`, async function() {
             let paths = { 'syft.exe': 'C:\\x\\syft.exe' }
             let { ensure: ensure0, calls } = mkStub(paths)
             let b = mkBudget(123456) //固定值: 時限須由它推得(非自行另算)
@@ -176,7 +179,7 @@ describe('test acquisition of the external executables (binsAcquire)', function(
                 return ensure0(o)
             }
             let r = await withEnv(clean, () => ensureTestBins(ctx, { ensure, budget: b.budget }))
-            assert.strict.deepStrictEqual(ctx.ts, [2 * 123456]) //並行取兩倍
+            assert.strict.deepStrictEqual(ctx.ts, [123456]) //並行之最壞預算由預算函式(concurrent: true)給出, 時限即其回傳值, 不再自乘
             assert.strict.deepStrictEqual(setBeforeEnsure, [1]) //時限須於開始取得之前設定(取得進行中才設則無效)
             assert.strict.equal(r, paths)
             //只傳 totalMs: 不覆寫 names(一次取齊)、cacheDir、mirror、offline(環境變數 W_BIN_* 照常生效)
@@ -184,20 +187,21 @@ describe('test acquisition of the external executables (binsAcquire)', function(
             //預算函式之引數: 清單為 bin/manifest.json、套件根即 src/ensureBins.mjs 所用者(config.mjs 之 ROOT)、totalMs 與取得者同值; 不另給 mirror、offline(由環境變數決定, 同取得)
             assert.strict.equal(b.calls.length, 1)
             assert.strict.equal(b.calls[0][0], 'bin/manifest.json')
-            assert.strict.deepStrictEqual(Object.keys(b.calls[0][1]).sort(), ['pkgRoot', 'totalMs'])
+            assert.strict.deepStrictEqual(Object.keys(b.calls[0][1]).sort(), ['concurrent', 'pkgRoot', 'totalMs'])
+            assert.strict.equal(b.calls[0][1].concurrent, true) //並行(兩個程序競爭同一單位)之最壞預算, 須為原始布林 true
             assert.strict.equal(path.resolve(b.calls[0][1].pkgRoot).toLowerCase(), path.resolve(PKG_ROOT).toLowerCase())
             assert.strict.equal(b.calls[0][1].totalMs, calls[0].totalMs)
         })
 
-        it(`should use the real fsEnsureBinsBudget by default: the hook limit is BIN_HOOK_MS, and with a mirror (W_BIN_MIRROR) 2 times of the budget with the mirror`, async function() {
+        it(`should use the real fsEnsureBinsBudget by default: the hook limit is BIN_HOOK_MS, and with a mirror (W_BIN_MIRROR) the concurrent budget with the mirror`, async function() {
             let { ensure } = mkStub({})
             let c1 = mkCtx()
             await withEnv(clean, () => ensureTestBins(c1, { ensure }))
             assert.strict.deepStrictEqual(c1.ts, [BIN_HOOK_MS])
             let c2 = mkCtx()
             await withEnv({ ...clean, W_BIN_MIRROR: 'C:\\somewhere' }, () => ensureTestBins(c2, { ensure }))
-            let want = fsEnsureBinsBudget('bin/manifest.json', { pkgRoot: PKG_ROOT, totalMs: 600000, mirror: 'C:\\somewhere', offline: false })
-            assert.strict.deepStrictEqual(c2.ts, [2 * want])
+            let want = fsEnsureBinsBudget('bin/manifest.json', { pkgRoot: PKG_ROOT, totalMs: 600000, mirror: 'C:\\somewhere', offline: false, concurrent: true })
+            assert.strict.deepStrictEqual(c2.ts, [want])
             assert.strict.ok(c2.ts[0] > BIN_HOOK_MS, '有鏡像時每個來源多試鏡像, 預算較大')
         })
 

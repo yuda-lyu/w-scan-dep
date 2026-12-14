@@ -7,6 +7,7 @@ import { pathToFileURL } from 'url'
 import { syncBuiltinESMExports } from 'module'
 import { portListeners, ownsPort, startExSbom, captureExSbom } from '../src/exsbom.mjs'
 import { injectPsFault } from './tools/psFault.mjs'
+import { makeHijackDir, withHijackedPath, bareTaskkillStatus } from './tools/taskkillHijack.mjs'
 
 
 //埠之監聽者之身分確認(2026-10-30, Gitea #24 之 TCP 表異常)之真實環境案: 真實之 netstat、Get-NetTCPConnection 與真實之監聽行程, 不以替身代替系統查詢
@@ -190,21 +191,23 @@ describe('exsbom 埠之監聽者之身分確認(真實環境)', function() {
     //sd777: 起了 ex-sbom 之後任一步拋錯, 必樹狀收尾(本次子行程及其子孫)。以 fakeExSbom 另起一個孫行程(FAKE_EXSBOM_GRANDCHILD)模擬;
     //修前以 child.kill() 先終止本次子行程, 其再起之孫行程不被波及(Windows 不會連帶結束子孫)而殘留。
     //於就緒後以 opt.onReady 拋錯(截圖流程尚未開始), 經 captureExSbom 之 finally 收尾
-    it('captureExSbom:就緒後拋錯 → 本次子程序及其再起之孫行程皆已結束(樹狀收尾),不留占埠者', async function() {
+    //hijackDir 有值時於 PATH 最前端置假 taskkill.exe(R-TREEKILL-PATH-01: stopChild 以 System32 絕對路徑呼叫 taskkill, 不經 PATH 尋找; 裸名者將被假檔取代而殺不掉孫行程)
+    let sd777 = async (hijackDir) => {
         let gcFile = path.join(root, 'grandchild.pid')
         let spdx = path.resolve('./test/fixtures/clean.spdx.json')
         process.env.FAKE_EXSBOM_GRANDCHILD = gcFile
         let err = null
+        let go = () => withFake(() => captureExSbom(process.execPath, spdx, path.join(root, 'pics'), () => {}, {
+            workRoot: path.join(root, 'work'),
+            snapshot: () => new Map(),
+            first: 8996,
+            last: 8996,
+            onReady: () => {
+                throw new Error('boom-after-ready')
+            },
+        }))
         try {
-            await withFake(() => captureExSbom(process.execPath, spdx, path.join(root, 'pics'), () => {}, {
-                workRoot: path.join(root, 'work'),
-                snapshot: () => new Map(),
-                first: 8996,
-                last: 8996,
-                onReady: () => {
-                    throw new Error('boom-after-ready')
-                },
-            }))
+            await (hijackDir ? withHijackedPath(hijackDir, go) : go())
         }
         catch (e) {
             err = e
@@ -235,6 +238,16 @@ describe('exsbom 埠之監聽者之身分確認(真實環境)', function() {
         finally {
             if (alive(gcPid)) process.kill(gcPid) //修前版殘留者由本測試結束之
         }
+    }
+
+    it('captureExSbom:就緒後拋錯 → 本次子程序及其再起之孫行程皆已結束(樹狀收尾),不留占埠者', async function() {
+        await sd777(null)
+    })
+
+    it('同上,PATH 前端有同名之假 taskkill.exe 時亦然(stopChild 以 System32 絕對路徑呼叫 taskkill,不經 PATH 以裸名尋找)', async function() {
+        let hijackDir = makeHijackDir(path.join(root, 'hijack'))
+        assert.strict.strictEqual(await withHijackedPath(hijackDir, () => bareTaskkillStatus()), 1, '前提: 裸名 taskkill 於 PATH 置換後為假檔')
+        await sd777(hijackDir)
     })
 
 })

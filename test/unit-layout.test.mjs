@@ -142,7 +142,7 @@ describe('assertToolsOutside 之路徑內判定(逐基準夾表列)', function()
 })
 
 
-//接線: 「嚴格位於其內」之判定取自 wsemi isPathInside(基準夾在前), 本套件只另判同一路徑。
+//接線: 「位於其內或同一路徑」之判定全取自 wsemi isPathInside(基準夾在前, 選項 includeSelf: true), 本套件不另判同一路徑。
 //以子行程(test/tools/layoutWiringChild.mjs)把 wsemi/src/isPathInside.mjs 換成回固定答案之替身; 真實函數之行為見上一組表列案
 describe('assertToolsOutside 經 wsemi isPathInside 判定', function() {
     this.timeout(60000)
@@ -156,24 +156,27 @@ describe('assertToolsOutside 經 wsemi isPathInside 判定', function() {
         return JSON.parse(r.stdout)
     }
 
-    it('替身回 true 時, 位於輸出資料夾之外者亦被拒絕; 引數為(基準夾, 工具路徑)', function() {
+    let incl = { includeSelf: true }
+
+    it('替身回 true 時, 位於輸出資料夾之外者亦被拒絕; 引數為(基準夾, 工具路徑, { includeSelf: true })', function() {
         let exe = path.resolve(fdOut, '..', 'elsewhere', 'syft.exe')
         let o = run(true, exe)
         assert.strict.ok(String(o.thrown).includes('掃描工具不可位於輸出資料夾之 test 內'), String(o.thrown))
-        assert.strict.deepStrictEqual(o.calls, [[layout.testDir, exe]])
+        assert.strict.deepStrictEqual(o.calls, [[layout.testDir, exe, incl]])
     })
 
-    it('替身回 false 時, 子項(含名稱以 .. 起首者)不被拒絕: 本套件沒有另一套分段比對; 三個基準夾皆問過', function() {
+    it('替身回 false 時, 子項(含名稱以 .. 起首者)不被拒絕: 本套件沒有另一套分段比對; 三個基準夾皆問過, 每次皆帶 includeSelf: true', function() {
         for (let exe of [path.join(layout.testDir, 'syft.exe'), path.join(layout.picsDir, '..foo', 'syft.exe')]) {
             let o = run(false, exe)
             assert.strict.equal(o.thrown, null, exe)
-            assert.strict.deepStrictEqual(o.calls, [[layout.testDir, exe], [layout.picsDir, exe], [layout.exsbomDir, exe]])
+            assert.strict.deepStrictEqual(o.calls, [[layout.testDir, exe, incl], [layout.picsDir, exe, incl], [layout.exsbomDir, exe, incl]])
         }
     })
 
-    it('替身回 false 時, 恰為基準夾本身者仍被拒絕(同一路徑不依 isPathInside)', function() {
+    it('替身回 false 時, 恰為基準夾本身者亦不被本套件另行拒絕(同一路徑之判定全由 isPathInside 之 includeSelf: true 負責, 無 path.relative 之第二套判定)', function() {
         let o = run(false, layout.exsbomDir)
-        assert.strict.ok(String(o.thrown).includes('掃描工具不可位於輸出資料夾之 exsbom-work 內'), String(o.thrown))
+        assert.strict.equal(o.thrown, null)
+        assert.strict.deepStrictEqual(o.calls, [[layout.testDir, layout.exsbomDir, incl], [layout.picsDir, layout.exsbomDir, incl], [layout.exsbomDir, layout.exsbomDir, incl]])
     })
 
 })

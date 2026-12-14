@@ -1,7 +1,7 @@
 // fdOut 產物落點之決定與掃描工具位置之防呆。
 // (2026-10-29 外部執行檔改依 bin/manifest.json 經 ensureBins 取得並存於快取(預設 <套件根>/bin-cache/,可由環境變數 W_BIN_CACHE 改位置),
 //  不再有 opt.fdTools 與 fdOut/tools;工具位置改於取得後檢查,見 assertToolsOutside)
-import { join, resolve, relative } from 'node:path'
+import { join, resolve } from 'node:path'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 
 export function resolveLayout(fdOut) {
@@ -22,9 +22,9 @@ export function assertToolsOutside(exePaths, layout) {
         ['exsbom-work', layout.exsbomDir, '其為 ex-sbom 工作目錄,每次掃描清除'],
     ]) {
         for (const p of exePaths) {
-            // 嚴格位於 dir 之內(wsemi isPathInside),或與 dir 為同一路徑(path.relative 為空字串;Windows 下兩者皆不分大小寫)
+            // 位於 dir 之內或與 dir 為同一路徑:wsemi isPathInside 之 includeSelf: true(Windows 下不分大小寫),不另以 path.relative 判同一路徑
             const exe = resolve(p)
-            if (isPathInside(dir, exe) || relative(dir, exe) === '') {
+            if (isPathInside(dir, exe, { includeSelf: true })) {
                 throw new Error(`掃描工具不可位於輸出資料夾之 ${name} 內(${why}):${p};請改以環境變數 W_BIN_CACHE 指向他處`)
             }
         }

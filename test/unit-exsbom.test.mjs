@@ -299,6 +299,23 @@ describe('exsbom exitReasonFromLog', function() {
         assert.strict.strictEqual(few.split('\n').length, 6)
     })
 
+    //SD-B3: 截斷改經 wsemi strTruncate(刪節號仍為「…」); 界線逐位釘住(恰等於上限原樣、多 1 字即截為上限字數加「…」)
+    it('長度界線: 每行恰 300 字原樣、301 字截為前 300 字加「…」;總長恰 maxChars 原樣、多 1 字截為前 maxChars 字加「…」(刪節號為單一字元「…」)', function() {
+        let l300 = 'a'.repeat(300)
+        let l301 = 'b'.repeat(301)
+        assert.strict.strictEqual(exitReasonFromLog(`fatal error: x\n${l300}`), `fatal error: x\n${l300}`)
+        assert.strict.strictEqual(exitReasonFromLog(`fatal error: x\n${l301}`), `fatal error: x\n${'b'.repeat(300)}…`)
+        let text = 'fatal error: 0123456789' //23 字
+        assert.strict.strictEqual(exitReasonFromLog(text, { maxChars: 23 }), text)
+        assert.strict.strictEqual(exitReasonFromLog(text, { maxChars: 22 }), 'fatal error: 012345678…')
+        assert.strict.strictEqual(exitReasonFromLog(text, { maxChars: 0 }), '…') //上限 0: 全截, 只留刪節號
+        //行長之截斷先於總長之截斷: 兩者各自生效
+        let both = exitReasonFromLog(`fatal error: x\n${l301}`, { maxChars: 20 })
+        assert.strict.strictEqual(both, `fatal error: x\n${'b'.repeat(5)}…`)
+        //以 trimEnd 去尾端空白後才比總長(行尾空白不佔上限)
+        assert.strict.strictEqual(exitReasonFromLog('fatal error: 0123456789   \n   ', { maxChars: 23 }), text)
+    })
+
 })
 
 
@@ -361,6 +378,24 @@ describe('exsbom cleanStaleWork', function() {
 
     it('工作目錄根不存在時直接返回', async function() {
         await cleanStaleWork(path.join(root, 'not-exist'), () => {})
+    })
+
+    //SD-B5/第8項: 建立者是否仍在改經 wsemi isPidAlive; 無效 PID(0、超出範圍)不探測、不當作「建立者仍存在」
+    //(process.kill(0, 0) 探測的是行程群組而永遠回存在: 名為 0-xxxxxx 之夾將永不被清)
+    it('建立者 PID 為 0 或超出範圍之子夾不當作「建立者仍存在」而清除;建立者(本行程)仍存在者不動', async function() {
+        let zero = path.join(root, '0-abcdef')
+        let huge = path.join(root, '99999999999999999999-abcdef')
+        let alive = path.join(root, `${process.pid}-mnopqr`)
+        for (let d of [zero, huge, alive]) {
+            fs.mkdirSync(d, { recursive: true })
+            fs.writeFileSync(path.join(d, 'x.txt'), 'x')
+        }
+        let logs = []
+        await cleanStaleWork(root, (m) => logs.push(m))
+        assert.strict.ok(!fs.existsSync(zero), 'PID 0 非有效之建立者')
+        assert.strict.ok(!fs.existsSync(huge), '超出範圍之 PID 非有效之建立者')
+        assert.strict.ok(fs.existsSync(path.join(alive, 'x.txt')), '建立者仍存在者不動')
+        assert.strict.deepStrictEqual(logs, [])
     })
 
 })
