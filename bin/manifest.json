@@ -7,36 +7,36 @@
   "files": [
     {
       "name": "syft.exe",
-      "url": "https://github.com/anchore/syft/releases/download/v1.55.0/syft_1.55.0_windows_amd64.zip",
-      "sha256": "ada4c9b93af575f479ce80fce6629897272a2d41f300a14bc49bace020767ca2",
-      "size": 30025255,
+      "url": "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_windows_amd64.zip",
+      "sha256": "0a10e03ffd124c304fd7e7491262dba2e5f68eb12378b106d7525146675b2e3a",
+      "size": 30303984,
       "extract": {
         "type": "zip",
         "member": "syft.exe",
-        "sha256": "8f9da8a74ca785b3a2b660a0f2503c17ceaa5eebb880fd1cd4395376929bee64",
-        "size": 89968640
+        "sha256": "5c9d2ba5affae29c3c5ba5796ad28fc72780189fafcb893544325902a298b17e",
+        "size": 89475072
       },
-      "note": "v1.55.0: SHA-256依廠商公告之syft_1.55.0_checksums.txt核對,且與GitHub API之asset digest一致(2026-10-29)"
+      "note": "v1.57.2: SHA-256依廠商公告之syft_1.57.2_checksums.txt核對,且與GitHub API之asset digest一致(2026-12-15)"
     },
     {
       "name": "grype.exe",
-      "url": "https://github.com/anchore/grype/releases/download/v0.121.0/grype_0.121.0_windows_amd64.zip",
-      "sha256": "f867bbdc14bd8b0d99b3fc47d839af07480a540072b16896373a8ba32b76f588",
-      "size": 31387635,
+      "url": "https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_windows_amd64.zip",
+      "sha256": "24e19d6378782d2da343b80c632e342bcdd3bd1bf44e415a0ff81cf85ce1043a",
+      "size": 31617376,
       "extract": {
         "type": "zip",
         "member": "grype.exe",
-        "sha256": "4f366a6f8ed46f97280e14ded6acb8711ac49744f99c09214f5e676f34a16ecb",
-        "size": 93601792
+        "sha256": "663d5d39c88013ef043a159f7ccc3bf6a17a1bb1346edfc2272e2b7e241daf27",
+        "size": 92897280
       },
-      "note": "v0.121.0: SHA-256依廠商公告之grype_0.121.0_checksums.txt核對,且與GitHub API之asset digest一致(2026-10-29)"
+      "note": "v0.122.1: SHA-256依廠商公告之grype_0.122.1_checksums.txt核對,且與GitHub API之asset digest一致(2026-12-15)"
     },
     {
       "name": "osv-scanner.exe",
-      "url": "https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_windows_amd64.exe",
-      "sha256": "9964ed64ec9a387391eb4cc006ad5c531154821aef29b793e02c448de4686438",
-      "size": 58999296,
-      "note": "v2.7.0: SHA-256依廠商公告之osv-scanner_SHA256SUMS核對,且與GitHub API之asset digest一致(2026-10-29)"
+      "url": "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_windows_amd64.exe",
+      "sha256": "7121dcf420aefbbf89a7f0050c4d3094e079ff93afd334dfc96f16b02ec85800",
+      "size": 59462656,
+      "note": "v2.7.1: SHA-256依廠商公告之osv-scanner_SHA256SUMS核對,且與GitHub API之asset digest一致(2026-12-15)"
     },
     {
       "name": "ex-sbom.exe",
