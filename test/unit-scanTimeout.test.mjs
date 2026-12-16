@@ -30,12 +30,12 @@ describe('scanTimeoutsMs', function() {
         assert.strict.deepStrictEqual(scanTimeoutsMs({ W_OSV_SCANNER_TIMEOUT: '3600' }), { 'syft': 3600000, 'grype': 1800000, 'osv-scanner': 3600000 })
     })
 
-    it('非正數、非數字或超過計時器上限(2147483 秒)即拋錯, 訊息含該工具之變數名與原值', function() {
+    it('非正數、非數字或超過計時器上限(2147483 秒)即拋錯, 訊息只帶該工具之變數名與範圍、不回顯原值', function() {
         for (let [name, tool] of [['W_SYFT_TIMEOUT', 'syft'], ['W_GRYPE_TIMEOUT', 'grype'], ['W_OSV_SCANNER_TIMEOUT', 'osv-scanner']]) {
             assert.strict.strictEqual(SCAN_TIMEOUTS[tool].envName, name)
             for (let v of ['0', '-5', 'abc', '10m', 'Infinity', '2147484', '0x10', '1e-7']) {
                 assert.strict.throws(() => scanTimeoutsMs({ [name]: v }), (err) => {
-                    assert.strict.ok(err.message.includes(`環境變數 ${name} 須為正數`) && err.message.includes(`「${v}」`), err.message)
+                    assert.strict.strictEqual(err.message, `環境變數 ${name} 須為正數(秒,至多 2147483)`)
                     return true
                 })
             }

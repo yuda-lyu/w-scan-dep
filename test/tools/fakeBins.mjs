@@ -115,6 +115,7 @@ export function listFiles(fd) {
 }
 
 //serve, 本機HTTP伺服器扮GitHub: assets為網址路徑→位元組; routes可動態覆寫(回傳{ status, body }或undefined沿用assets); hits記錄請求路徑
+//port給0由作業系統配發(夾具伺服器首選, 多套件同機並行時不互撞), 實際之埠於回傳物件之port
 export async function serve(port, assets, routes = () => undefined) {
     let hits = []
     let server = http.createServer((req, res) => {
@@ -133,6 +134,7 @@ export async function serve(port, assets, routes = () => undefined) {
     })
     return {
         server,
+        port: server.address().port,
         hits,
         close: () => new Promise((resolve) => {
             server.close(resolve)

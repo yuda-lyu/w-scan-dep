@@ -16,8 +16,7 @@ describe('npmInstall scope (dependencies only)', function() {
     this.timeout(180000)
 
     let root = path.resolve('./test/_tmp/installScope')
-    let port = 8997
-    let reg = null
+    let reg = null //夾具伺服器由作業系統配發埠(listen(0)), 與他套件同機並行時不互撞
     let prj = path.join(root, 'prj')
     let nm = path.join(prj, 'node_modules')
     let installed = (name) => fs.existsSync(path.join(nm, name, 'package.json'))
@@ -27,7 +26,7 @@ describe('npmInstall scope (dependencies only)', function() {
         fs.rmSync(root, { recursive: true, force: true })
         fs.mkdirSync(prj, { recursive: true })
         fs.writeFileSync(path.join(prj, 'package.json'), JSON.stringify(scopeProject))
-        reg = await fakeNpmRegistry(port, scopePackages)
+        reg = await fakeNpmRegistry(0, scopePackages)
         await withEnv({
             npm_config_registry: reg.url,
             npm_config_cache: path.join(root, 'npm-cache'),
@@ -63,10 +62,10 @@ describe('npmInstall scope (dependencies only)', function() {
     })
 
     //spec(主控裁定 5): updateList 隨之只剩正式相依樹。風險套件 semver 同時被正式套件 prod-mid 與開發工具 dev-tool 引入, 引入路徑只應有 prod-mid
-    it('待更新清單(updateList)之引入路徑只含正式相依樹', function() {
+    it('待更新清單(updateList)之引入路徑只含正式相依樹', async function() {
         let scan = { osv: { mdText: '' }, grype: { matches: [{ name: 'semver', version: '7.0.0', id: 'GHSA-test', severity: 'High', fixedIn: '7.5.2' }] } }
         let logs = []
-        let ul = computeUpdateList(prj, scan, null, (m) => logs.push(m))
+        let ul = await computeUpdateList(prj, scan, null, (m) => logs.push(m))
         let recs = [...ul.byOrigin.values()].flatMap((m) => [...m.values()])
         assert.strict.deepStrictEqual(logs, []) //npm ls 於缺少 devDependencies 之安裝樹仍得有效輸出
         assert.strict.deepStrictEqual(recs.map((r) => `${r.depName}->${r.leafName}@${r.leafVersion}`), ['prod-mid->semver@7.0.0'])

@@ -289,6 +289,30 @@ describe('captureExSbom', function() {
         assert.strict.ok(!fs.existsSync(work))
     })
 
+    //2026-12-15: 解析失敗之訊息為固定詞彙, 不帶原生 JSON.parse 之內容片段(SBOM 內容可能含套件來源網址、憑證); 讀取失敗帶錯誤碼
+    it('SBOM 非有效 JSON 之訊息為固定詞彙, 不含檔案內容之片段;讀取失敗(路徑為資料夾、不存在)帶錯誤碼', async function() {
+        let frag = 'SNIPPET-XYZ-0xBEEF'
+        let bad = path.join(root, 'bad2', 'syft.spdx.json')
+        fs.mkdirSync(path.dirname(bad), { recursive: true })
+        fs.writeFileSync(bad, `{"externalRef":"https://user:${frag}@registry.invalid/", not json`)
+        let e1 = await captureExSbom(exe, bad, pics, quiet, { workRoot: work }).then(() => null, (e) => e)
+        assert.strict.ok(e1 instanceof Error)
+        assert.strict.equal(e1.message, `無法讀取或解析 SBOM(${bad}):非有效 JSON`)
+        assert.strict.ok(!e1.message.includes(frag) && !/Unexpected|Expected|position|column/i.test(e1.message), e1.message)
+
+        let dirAsFile = path.join(root, 'bad3', 'syft.spdx.json')
+        fs.mkdirSync(dirAsFile, { recursive: true })
+        let e2 = await captureExSbom(exe, dirAsFile, pics, quiet, { workRoot: work }).then(() => null, (e) => e)
+        assert.strict.ok(e2 instanceof Error)
+        assert.strict.equal(e2.message, `無法讀取或解析 SBOM(${dirAsFile}):讀取失敗(EISDIR)`)
+
+        let missing = path.join(root, 'bad4', 'syft.spdx.json')
+        let e3 = await captureExSbom(exe, missing, pics, quiet, { workRoot: work }).then(() => null, (e) => e)
+        assert.strict.ok(e3 instanceof Error)
+        assert.strict.equal(e3.message, `無法讀取或解析 SBOM(${missing}):讀取失敗(ENOENT)`)
+        assert.strict.ok(!fs.existsSync(work))
+    })
+
     it('無循環之 SBOM 不剔除任何關係(removedRelationships 為空陣列)', async function() {
         let r = await captureExSbom(exe, clean, pics, quiet, { workRoot: work })
         assert.strict.deepEqual(r.removedRelationships, [])

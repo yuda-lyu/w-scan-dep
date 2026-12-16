@@ -3,10 +3,11 @@
 // 不是 package.json 之當前解析結果(2026-10-02 修正,見 建議w-scan-dep修正.md)。
 // 只刪 npm 產生之狀態,不刪整個 testDir:fdOut 若誤指專案根目錄,整夾刪除會刪到使用者之 ./test。
 // (2026-10-29 修正,見 建議w-scan-dep修正.md(Gitea #24)三:npm install 加時限,逾時即結束整個安裝子行程樹並拋錯,見 npmInstall)
-import { rm, readFile, readdir } from 'node:fs/promises'
+import { rm, readdir } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import fsExists from 'wsemi/src/fsExists.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import { timeoutMsFromEnv, waitChild, killNote, fmtMs } from './proc.mjs'
 
 export const NPM_STATE = ['package-lock.json', 'node_modules']
@@ -40,21 +41,16 @@ export function npmInstallEnv(env = process.env) {
     return out
 }
 
-const readJsonIfExists = async (p) => {
-    let s
-    try {
-        s = await readFile(p, 'utf8')
+// 讀 JSON 檔:不存在回 null;讀取失敗拋錯並帶錯誤碼;非有效 JSON 拋錯但不帶內容片段(原生 JSON.parse 之訊息含檔案內容之片段,故改經 wsemi fsReadJson,
+// 其解析失敗為固定訊息之 SyntaxError)。fsReadJson 為同步(整檔讀入,鎖定檔數 MB 級),且檔首之 BOM 會先移除一個再解析
+const readJsonIfExists = (p) => {
+    const r = fsReadJson(p)
+    if (!r.error) return r.success
+    if (r.error.code === 'ENOENT') return null
+    if (r.error instanceof SyntaxError) {
+        throw new Error(`安裝後 ${p} 非有效 JSON 而無法驗證掃描範圍,不輸出 scope: 'dependencies'`)
     }
-    catch (e) {
-        if (e.code === 'ENOENT') return null
-        throw new Error(`安裝後無法讀取 ${p} 以驗證掃描範圍(${e.code || e.message}),不輸出 scope: 'dependencies'`)
-    }
-    try {
-        return JSON.parse(s)
-    }
-    catch (e) {
-        throw new Error(`安裝後 ${p} 非有效 JSON 而無法驗證掃描範圍(${e.message}),不輸出 scope: 'dependencies'`)
-    }
+    throw new Error(`安裝後無法讀取 ${p} 以驗證掃描範圍(${r.error.code || r.error.message || r.error}),不輸出 scope: 'dependencies'`)
 }
 
 // 安裝後驗證掃描範圍(fail-closed):隔離資料夾內不得有 devDependencies 套件落地,否則拋錯(不輸出 scope: 'dependencies')。
@@ -67,11 +63,11 @@ export async function assertDependenciesOnly(cwd) {
     const found = new Set()
     const nameOf = (key) => key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length)
 
-    const hidden = await readJsonIfExists(join(nm, '.package-lock.json'))
+    const hidden = readJsonIfExists(join(nm, '.package-lock.json'))
     for (const [key, v] of Object.entries(hidden?.packages ?? {})) {
         if (key && v?.dev === true) found.add(nameOf(key))
     }
-    const lock = await readJsonIfExists(join(cwd, 'package-lock.json'))
+    const lock = readJsonIfExists(join(cwd, 'package-lock.json'))
     for (const [key, v] of Object.entries(lock?.packages ?? {})) {
         if (key && v?.dev === true && fsExists(join(cwd, key))) found.add(nameOf(key))
     }

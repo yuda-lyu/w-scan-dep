@@ -7,7 +7,8 @@ import { SYS32, makeHijackDir, withHijackedPath, bareTaskkillStatus, deadPid, tr
 
 
 //R-TREEKILL-PATH-01(SD-B1/SD5): 逾時之樹狀結束(src/proc.mjs killTree、src/exsbom.mjs stopChild)以 System32 絕對路徑呼叫 taskkill.exe, 不經 PATH 以裸名尋找。
-//wsemi 之 execProcessKillPid、execCli 逾時結束以裸名 'taskkill' 起行程, PATH 前端若有同名檔即被取代, 故不改用(改用須先於 wsemi 端改為絕對路徑)。
+//2026-12-15 起兩處皆改經 wsemi execProcessKillPidSync(1.9.114 起以 <SystemRoot>\System32\taskkill.exe 絕對路徑起 taskkill, 每次呼叫當下讀 SystemRoot; 舊版以裸名起行程而被 PATH 前端之同名檔取代, 故先前自寫);
+//本檔守門之行為不變: 改回裸名(或任何不經絕對路徑之寫法)即轉紅。
 //本檔於 PATH 最前端放假 taskkill.exe(whoami.exe 之複本, 殺不了任何行程), 驗證本套件之結束動作不受影響: 孫行程(detached)仍被結束, 訊息為「已結束…子行程樹」(taskkill 離開碼 0)。
 //孫行程須 detached: 非 detached 之後代會隨 node 父行程結束而結束, 測不出樹狀結束; 修前版(裸名)下此類案轉紅(以變異驗證, 見報告)
 describe('樹狀結束不經 PATH 尋找 taskkill(PATH 前端有假 taskkill.exe)', function() {
@@ -73,7 +74,10 @@ describe('樹狀結束不經 PATH 尋找 taskkill(PATH 前端有假 taskkill.exe
         assert.strict.ok(pidAlive(gc), '前提: 孫行程在')
         let exited = new Promise((resolve) => child.once('exit', resolve))
         let st = await withHijackedPath(hijack, () => killTree(child.pid, child))
-        assert.strict.strictEqual(st, 0, 'taskkill 離開碼(假檔回 1)')
+        //killTree 回傳 wsemi execProcessKillPidSync 之明細(原回傳 taskkill 離開碼): 離開碼 0(假檔回 1)且 ok
+        assert.strict.strictEqual(st.code, 0, 'taskkill 離開碼(假檔回 1)')
+        assert.strict.strictEqual(st.ok, true)
+        assert.strict.strictEqual(st.notFound, false)
         await exited
         procs.delete(child.pid)
         await expectGone(gc, '孫行程')

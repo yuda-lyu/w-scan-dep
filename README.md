@@ -79,7 +79,7 @@ test()
 
 > 隔離安裝沿用呼叫端專案之倉庫設定：隔離安裝只把 `package.json` 複製到 `fdOut/test` 再 `npm install`，而 npm 之專案層 `.npmrc` 取自安裝目錄，讀不到呼叫端專案層之 `.npmrc`；自有套件只發布於私有倉庫、專案方常把 `registry=` 只寫在專案層時，隔離安裝會改由使用者層或預設倉庫解析，自有套件拿到舊版或 `ETARGET`，掃描結果與專案實際安裝不符。故 `WScanDep` 於**呼叫端專案目錄**(`fpIn` 所在處)執行 `npm config list --json`，取 npm 之生效 `registry` 與各 `@scope:registry`(專案層、使用者層、全域層、環境變數合併後者)，寫入 `fdOut/test/.npmrc`(每次執行重寫；不改呼叫端之任何設定檔與 `process.env`)。**只帶倉庫位址**：不帶 `include`、`production`、`dev`、`also`、`omit` 等安裝集合設定(掃描範圍仍為 `dependencies`，上述保護不變)，不帶認證值(`_authToken`、`_auth`、`username`、`_password`；認證依主機鍵存於使用者層者，npm 本來就讀得到)，`cafile`、`strict-ssl`、代理等亦不帶。取得生效設定失敗(`npm config list` 逾時、離開碼非 0、輸出非 JSON、無法啟動)即 reject、不退回預設倉庫(以免掃描結果與專案實際安裝不符)，錯誤訊息只寫原因、不含 npm 之輸出與設定值(成功時 log 列出沿用之倉庫位址，已去除網址內嵌之帳密)；時限預設 60 秒，以環境變數 `W_NPM_CONFIG_TIMEOUT=<秒>` 調整(正數，可含小數，至多 2147483；值不合法時於任何下載與寫入前 reject)。**限制**：registry 網址內嵌帳密(`http://user:pass@host/`)時 npm 視為受保護而不列出，`WScanDep` 無從得知位址而 reject(請改以 `//主機/:_authToken` 等依主機鍵設定認證)；內嵌帳密之 `@scope:registry` 亦被 npm 隱藏而無法辨識，不會被沿用。
 
-> 掃描工具時限：syft、grype、osv-scanner 亦各有**單次執行**之時限，逾時即結束該工具之整個子行程樹並 reject(訊息含「逾時」與工具名，如 `syft 逾時(超過 10 分鐘未完成),已結束 syft 子行程樹;可設環境變數 W_SYFT_TIMEOUT(秒)調整時限`；此時不寫出 `result.json`、`result.md`，其後之工具不啟動)。以環境變數各自調整(秒，正數，可含小數，至多 2147483；值不合法時於任何下載與寫入前 reject)：
+> 掃描工具時限：syft、grype、osv-scanner 亦各有**單次執行**之時限，逾時即結束該工具之整個子行程樹並 reject(訊息含「逾時」與工具名，如 `syft 逾時(超過 10 分鐘未完成),已結束 syft 子行程樹(已脫離父子鏈之行程不在內);可設環境變數 W_SYFT_TIMEOUT(秒)調整時限`；此時不寫出 `result.json`、`result.md`，其後之工具不啟動)。「子行程樹」指結束當下仍以父子關係相連之行程(`taskkill /T` 之涵蓋範圍)：中間之父行程已先結束者，其下之子孫已脫離父子鏈、追不到，故訊息不宣稱它們已結束；逾時(含殺樹未確認成功)後本套件一律放開子行程之輸出管道與句柄，呼叫端行程不因這些仍存活之行程而無法結束(npm install、`npm ls`、`npm config` 之時限同此)。以環境變數各自調整(秒，正數，可含小數，至多 2147483；值不合法時於任何下載與寫入前 reject，訊息只帶變數名與範圍、不回顯其值)：
 >
 > | 工具 | 環境變數 | 預設 | 備註 |
 > |---|---|---|---|
@@ -89,7 +89,11 @@ test()
 
 > 路徑參數與掃描結果之判定：`fpIn`、`fdOut` 須為非空字串、非純空白、不含 NUL，否則於任何下載、讀取、刪除與寫入前 reject(`invalid fpIn: …`／`invalid fdOut: …`)。grype、osv-scanner 以成功之離開碼結束而結果檔讀不到或無法解析時 reject(訊息含「結果解析失敗」)、不寫出 `result.*`，不會以空清單呈現為無漏洞；osv-scanner 兩次皆離開碼 128(SBOM 無可掃描之套件、無輸出檔)為合法之無結果。
 
+> 輸出資料夾 `fdOut` 須為本工具專用之資料夾：本套件於其下以固定名稱建立、覆寫與刪除項目(`test/`、`scan/`、`pics/`、`exsbom-work/`、`result.json`、`result.md`、`待更新套件.md`)，其中 `test/` 之 `package.json`、`.npmrc` 會覆寫，`package-lock.json` 與 `node_modules` 會刪除後重裝，`scan/` 之上次掃描輸出會刪除。**本套件不檢查這些元件是否為連結**：`test`、`scan`、`exsbom-work` 若被預先置為目錄連接點(junction)或符號連結，上述寫入與刪除作用於連結目標下之同名項目(`pics` 為連結時只移除連結本身，目標不動)。`fdOut` 由呼叫端選定，請勿指向他人可寫入之位置，或在其下放置不信任之連結。
+
 > 追不出引入路徑之套件：被標注而追不出引入路徑者(`npm ls` 失敗或查無，含非 npm 之元件)列於 `待更新套件.md` 之〈無法追出引入路徑之套件〉與 `result.json` 之 `updateList.untraced`，須人工確認；清單有此節時不代表其餘漏洞無需處理。
+
+> 引入路徑查詢之時限：產生 `待更新套件.md` 時，每個被標注之套件各跑一次 `npm ls <套件名> --json`(非同步，不阻塞事件迴圈)，**單次**預設 60 秒未完成即結束該 `npm ls` 之整個子行程樹，該套件改列入〈無法追出引入路徑之套件〉(原因為固定詞彙 `npm ls 逾時未完成（可設環境變數 W_NPM_LS_TIMEOUT 調整時限）`)，日誌記兩行(第一行取自 `runTool` 之逾時訊息：寫明單次時限、子行程樹是否確認已結束——殺樹未確認成功時如實寫出 `taskkill` 離開碼〔`taskkill` 本身逾時或無法啟動時為 `null`〕，不聲稱已結束——與可設之環境變數；第二行記該套件追不出引入路徑與上列原因；不重試)，不中止整個掃描、不影響其餘套件與結果檔之順序；以環境變數 `W_NPM_LS_TIMEOUT=<秒>` 調整(正數，可含小數，至多 2147483；值不合法時於任何下載與寫入前 reject，同 `W_NPM_CONFIG_TIMEOUT`)。`npm ls` 失敗時寫入日誌之 stderr 片段(超過 120 個字元〔code point〕者截斷並另接 `...`，最長 123)先單行化(控制字元換成 `?`)並遮罩憑證樣式(網址帳密、`token=` 類鍵值對、Bearer；經 wsemi `maskDiagText`)。套件名含 npm 套件名以外之字元者不執行 `npm ls`(命令注入之防護不變，直接列入無法追出者)。
 
 > 服務埠：ex-sbom 自 18080 起自動選用 18080～18180 中第一個可用之埠，不需關閉占用 8080 之程式。同時掃描多個專案時，須以不同 node 程序、不同 `fdOut` 執行。就緒須確認「該埠之監聽者恰為本次啟動之 ex-sbom」(只認頁面標題會連到同埠並存之他服務)，確認經 `wsemi` 之 `execProcessPortPidsSync`(Windows 為 `netstat` 與 `Get-NetTCPConnection` 取聯集)，每次約 1 秒；查詢本身失敗時不當成「沒人占用」，而是中止啟動(ex-sbom 之失敗只作廢截圖，見下)。
 
@@ -147,7 +151,7 @@ let r = await wsd(fpIn, fdOut, {
 | 〈一、依賴套件掃描技術〉首句 | `基於「SBOM 開源工具使用說明」所提及之工具進行依賴套件掃描：` | `基於「SBOM 開源工具使用說明」所提及之工具進行某系統之依賴套件掃描：` |
 | 〈一、依賴套件掃描技術〉第 1 點 | `1. 使用 syft 掃描已安裝之依賴` | `1. 使用 syft 掃描某系統安裝依賴` |
 
-`systemName`、`heading`、`body` 原樣輸出，**不跳脫** markdown 或 HTML(視為呼叫端自己撰寫之報告文字；`result.md` 若以網頁渲染，請勿放入不可信之內容)；「單行」指不含換行及其他控制字元(tab 除外)。報告輸出前會把連續 3 個以上之換行壓為 2 個(含說明內文)。
+`systemName`、`heading`、`body` 原樣輸出，**不跳脫** markdown 或 HTML(視為呼叫端自己撰寫之報告文字；`result.md` 若以網頁渲染，請勿放入不可信之內容)；「單行」指不含換行及其他控制字元(tab 除外)——判定同 wsemi 之 `maskDiagCtrl`，即 Unicode 之 Cc(含 C1，U+0080～U+009F)、Cf(格式字元：雙向控制 U+202A～U+202E、U+2066～U+2069、U+200E、U+200F、U+061C，零寬字元 U+200B～U+200D、U+2060、U+FEFF，軟連字號 U+00AD 等)、Zl(U+2028)、Zp(U+2029)類字元一律不收，含任一者視為「非預期」(`systemName` 視為未給、`heading` 該筆之標題視為未給)，不拋錯；系統名會寫入報告與日誌，這些字元可使顯示之文字與實際內容不同。含零寬連字(U+200D)之 emoji 序列亦屬 Cf 而不收。報告輸出前會把連續 3 個以上之換行壓為 2 個(含說明內文)。
 
 預設之套件說明只含通用事實：`xlsx`(SheetJS 之現況與 osv-scanner 誤報之原因)、`vue`(Vue2 已知漏洞表：ReDoS、XSS via prototype pollution 之 CVSS、觸發條件與情境)。特定系統目前用哪個版本、何時升版等**現況與規劃不在預設內**，需要時由呼叫端以 `packageNotes` 提供。
 
@@ -254,6 +258,28 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 - **驗收「只下載一次」**：全綠不證明只下載一次(網速快時各自下載亦全綠)。清空 `bin-cache/` 並刪除舊事件檔(事件只附加不清空)後，設環境變數 `WSD_TEST_BINS_TRACE=<事件檔>` 再 `npm test`，以 `node test/tools/binsTrace.mjs <事件檔>` 判讀各工具之 `download` 事件須恰 1 次(離開碼 0 為通過)。
 
 ## Breaking changes
+
+### 逾時後呼叫端行程可結束、訊息與環境變數、產生器之連線(2026-12-16)
+
+`WScanDep` 之簽章、回傳值與輸出檔之欄位、`bin/manifest.json` 與掃描工具之版本不變；查詢失敗時 fail-closed 之行為不變。下列為可觀察之差異：
+
+- **逾時後呼叫端行程不再被拖住**：掃描工具、`npm config`、`npm ls`、`npm install` 逾時(含 `taskkill` 未確認成功)或無法啟動後，子行程之輸出管道與句柄一律放開；原仍握著管道之子孫行程或未能結束之子行程會使呼叫端行程無法結束。
+- **逾時訊息寫明涵蓋範圍**：「已結束 … 子行程樹」改為「已結束 … 子行程樹(已脫離父子鏈之行程不在內)」(`taskkill /T` 只追得到父子關係仍相連者)。依完整訊息比對者須更新。
+- **時限環境變數之錯誤訊息不再回顯其值**：`環境變數 <名> 須為正數(秒,至多 2147483),目前為「<值>」` → `環境變數 <名> 須為正數(秒,至多 2147483)`。
+- **`tasklist` 失敗或逾時不再採用其部分輸出**：`tasklist` 逾時、離開碼非 0 或帶錯誤時一律當空表(「被誰占用」之提示只列 PID)；原會解析逾時前已寫出之部分。
+- **工具產生器 `toolg/genBinManifest.mjs`**(發布者用)：取 release 資訊與校驗檔之每次請求加時限(60 秒，含讀完本體)，逾時視同連線失敗重試(錯誤碼 `ETIMEDOUT`)；網址或標頭值不合法(`fetch` 亦拋 `TypeError`)不再重試、不再寫成 `network error`，改為固定訊息；GitHub API 回非 JSON 本體時以固定訊息中止，不帶本體片段。
+
+### 改用 wsemi 既有函數、單行字串收嚴、JSON 解析失敗之訊息固定詞彙、`npm ls` 與系統工具加時限(2026-12-15)
+
+`WScanDep` 之簽章、回傳值與輸出檔之欄位、`bin/manifest.json` 與掃描工具之版本不變；各查詢失敗時 fail-closed 之行為不變。下列為可觀察之差異：
+
+- **`opt.systemName`、`packageNotes[*].heading` 之「單行」收嚴**：原只拒換行與其餘 C0 控制字元(tab 除外)、DEL、U+0085、U+2028、U+2029；現一律以 wsemi `maskDiagCtrl` 判定(Unicode 之 Cc、Cf、Zl、Zp 類，tab 除外)，另拒**雙向控制字元**(U+202A～U+202E、U+2066～U+2069、U+200E、U+200F、U+061C)、**零寬字元**(U+200B～U+200D、U+2060、U+FEFF)、**C1 控制字元**(U+0080～U+009F)與軟連字號(U+00AD)。原放行者現視為非預期：`systemName` 視為未給(用中立說法)、`heading` 視為未給(沿用預設標題或「【套件名 套件說明】」)，不拋錯，`debug: true` 時另警告。含零寬連字(U+200D)之 emoji 序列亦屬 Cf 而不收。理由：系統名寫入報告與日誌，這些字元可使顯示之文字與實際內容不同。
+- **`npm ls` 改非同步並加時限**(見〈引入路徑查詢之時限〉)：新環境變數 `W_NPM_LS_TIMEOUT`(秒，預設 60，單次)。原以同步之 `spawnSync` 執行，**無時限**且阻塞事件迴圈；現逾時即結束該 `npm ls` 之子行程樹並將該套件列入〈無法追出引入路徑之套件〉。深層匯入 `src/updatelist.mjs` 之 `computeUpdateList` 者：改為 **async**(須 `await`)，第 5 參數新增 `{ timeoutMs }`。失敗時寫入日誌之 stderr 片段改經 `maskDiagText`(單行化、遮憑證樣式)。
+- **JSON 解析失敗之訊息改為固定詞彙，不再帶內容片段**：原把原生 `JSON.parse` 之訊息(帶檔案內容之片段，如 `Unexpected token 'o', ..."d/","x": not json" is not valid JSON`)寫進對外之錯誤。現：① 安裝後驗證之鎖定檔(`node_modules/.package-lock.json`、`package-lock.json`)非有效 JSON → `安裝後 <檔> 非有效 JSON 而無法驗證掃描範圍,不輸出 scope: 'dependencies'`；讀取失敗 → `安裝後無法讀取 <檔> 以驗證掃描範圍(<錯誤碼>),…`；檔案不存在仍視為無該檔(不拋錯)；② 送 ex-sbom 前讀 SBOM 失敗 → `無法讀取或解析 SBOM(<檔>):非有效 JSON` 或 `…:讀取失敗(<錯誤碼>)`(原為 `…:<原生訊息>`)。兩處皆改經 wsemi `fsReadJson`，**檔首帶 BOM 之有效 JSON 現可解析**(原因 BOM 而判為非有效 JSON，鎖定檔檢查因此 fail-closed)。深層匯入者之 `assertDependenciesOnly` 之錯誤訊息文字隨之改變。
+- **`WScanDep.ensureBins(opt)` 轉傳改為單一呼叫 `fsEnsureBins('bin/manifest.json', { pkgRoot, callerOpt: opt })`**：`opt` 之檢測、鍵之轉傳與「存取器只讀一次、`this` 為呼叫端之 `opt`」由 wsemi 負責(行為同前一版)。可觀察之差異只有一項：wsemi 注入用之鍵(`fs`、`crypto`、`Readable`、`pipeline`、`spawn`、`path`)與 `callerOpt` 另被視為本入口不讀、不採用(原只擋 `pkgRoot`、`floatingManifestUrl`)，呼叫端不能再經 `WScanDep.ensureBins` 替換這些注入點；`E_ARG` 之訊息與 `step` 不變。
+- **ex-sbom 埠查詢與殺行程樹改用 wsemi**：埠之監聽者查詢經 `execProcessPortPidsSync(…, { returnDetail: true })`，失敗訊息取其明細(查不到仍不當成沒人占用，中止啟動)；有界重試經 wsemi `pmRetry`(訊息「共查詢 N 次皆失敗」不變；`tries` 為無效值[0、負數、小數、非數字、`null`、`NaN`]時改用預設 3 輪，原為 `TypeError` 或不確定之輪數)；殺行程樹經 `execProcessKillPidSync`(以 System32 之絕對路徑執行 `taskkill`，找不到該行程[離開碼 128]仍視為「剛好自行結束」，行為同前)。深層匯入 `src/proc.mjs` 之 `killTree` 者：回傳值由離開碼數字改為明細物件 `{ ok, pid, code, notFound, timedOut, msg }`，`waitChild` 之 `killStatus` 仍為離開碼。
+- **系統工具單次時限**：`netstat`(列監聽埠)、`netsh`(列保留埠)、`tasklist`(列映像名)各加 30 秒單次時限，原同步執行而無時限。逾時處置：`netstat` 失敗即拋錯(`netstat 執行失敗:…`，fail-closed，不把查不到當成沒人占用)；`netsh` 略過該 IP 族；`tasklist` 回空表(只影響「被誰占用」之提示，埠仍被視為被占用)。
+- **工具產生器 `toolg/genBinManifest.mjs`**(發布者用，不隨使用端執行)：取 release 資訊與校驗檔之 `fetch` 遇連線中斷(`TypeError`)以 wsemi `pmRetry` 重試至多 3 次(HTTP 錯誤不重試)，訊息帶底層錯誤碼(`network error (code ECONNRESET) after 3 attempts: <網址>`，原只有 `fetch failed`)；解壓外部程式改非同步並加時限(120 秒)。`bin/manifest.json` 之內容與產生規則不變。
 
 ### 必須之路徑參數 fpIn、fdOut 給了而無效即拒;掃描結果解析失敗即失敗(2026-12-04)
 

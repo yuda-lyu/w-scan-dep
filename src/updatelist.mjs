@@ -4,8 +4,21 @@
 // 產出 z待更新套件.md:以「底層自有套件」分組列出待更新之外部套件 + 連鎖更新鏈。
 // (2026-12-04 第 894 項: 追不出引入路徑之套件〔npm ls 失敗、回空樹或部分樹、套件名不可查詢〕明列於清單與 updateList.untraced,
 //  不再略過;R-UPDATELIST-01)
-import { spawnSync } from 'node:child_process'
+// (2026-12-15: npm ls 改非同步並加時限〔runTool,逾時即樹狀結束;原 spawnSync 無時限且阻塞事件迴圈〕;stderr 片段先經 maskDiagText 才寫日誌。)
+import maskDiagText from 'wsemi/src/maskDiagText.mjs'
 import { SELF_OWNED, PACKAGE_NOTES, SCAN_SCOPE_NOTE } from './config.mjs'
+import { runTool, timeoutMsFromEnv } from './proc.mjs'
+
+export const NPM_LS_TIMEOUT_ENV = 'W_NPM_LS_TIMEOUT'
+// 單次 npm ls 之輸出上限(位元組):含大型相依樹之完整 JSON,超過即視為無法啟動或輸出超量(重試一次,仍不行列為無法追出者)
+export const NPM_LS_MAX_BUFFER = 128 * 1024 * 1024
+// 對單一套件之 npm ls 於本機唯讀,通常數秒內結束(大型相依樹亦在十餘秒內);預設 60 秒容納極忙之機器。時限為單次 npm ls 之上限
+export const NPM_LS_TIMEOUT_DEFAULT = 60
+
+// 時限(毫秒)取自環境變數 W_NPM_LS_TIMEOUT(秒,正數,至多 2147483);未設為預設值,不合法即拋錯(不靜默改用預設)
+export function npmLsTimeoutMs(env = process.env) {
+    return timeoutMsFromEnv(NPM_LS_TIMEOUT_ENV, NPM_LS_TIMEOUT_DEFAULT, env)
+}
 
 const isOwn = (node) => node.root === true || SELF_OWNED(node.name)
 const normFixed = (f) => (!f || f === '--' || f === '') ? '' : f
@@ -58,26 +71,40 @@ function collectLeaves(scan, exsbom) {
 const UNTRACED = {
     name: '套件名含 npm 套件名以外之字元，未查詢',
     noOutput: 'npm ls 無有效輸出',
+    timeout: `npm ls 逾時未完成（可設環境變數 ${NPM_LS_TIMEOUT_ENV} 調整時限）`,
     error: 'npm ls 回報錯誤，其相依樹中查無此版本之引入路徑',
     noPath: '相依樹中查無此版本之引入路徑',
 }
 
 // npm ls <name> --json(於 target 執行),回傳 { tree };取不到回 { why: 原因 }。
+// 經 runTool(本套件之外部指令執行器:非同步、單次時限、逾時即樹狀結束、環境變數以秒設時限,與 readCallerRegistry 之 npm config 同一機制)。
 // Windows 之 npm 為 npm.cmd,須經 shell;以字串命令避免 DEP0190。
 // name 來自掃描結果之套件名,先驗字元避免命令注入。
-// npm ls 遇問題會以非 0 結束但 stdout 仍含合法 JSON;偶發空輸出則重試一次。
-function npmLs(target, name, log = console.log) {
+// npm ls 遇問題會以非 0 結束但 stdout 仍含合法 JSON;偶發空輸出(或無法啟動、輸出超量)則重試一次。逾時不重試(同一指令卡住,再等一輪只是加倍等待),直接回逾時原因。
+// stderr 片段寫入日誌前先經 maskDiagText(遮憑證、單行化、超過 120 個 code point 者截斷並接 ...;npm 之 stderr 可能含倉庫網址帳密或權杖)
+async function npmLs(target, name, log, timeoutMs) {
     if (!/^[@a-z0-9._/-]+$/i.test(name)) return { why: UNTRACED.name }
     for (let attempt = 0; attempt < 2; attempt++) {
-        const r = spawnSync(`npm ls ${name} --json`, {
-            cwd: target, encoding: 'utf8', shell: true, maxBuffer: 128 * 1024 * 1024, windowsHide: true,
-        })
+        let r
+        try {
+            r = await runTool(`npm ls ${name} --json`, [], {
+                label: `npm ls ${name}`, timeoutMs, envName: NPM_LS_TIMEOUT_ENV, cwd: target, shell: true, maxBuffer: NPM_LS_MAX_BUFFER,
+            })
+        }
+        catch (e) {
+            if (e.timedOut) {
+                // 逾時之說明(稱呼、時限、子行程樹是否確已結束、可調之環境變數)取自 runTool 之訊息,不另寫一份(另寫者曾於結束未確認時仍稱「已結束」)
+                log(`[update-list] ${e.message}`)
+                return { why: UNTRACED.timeout }
+            }
+            r = { stdout: '', stderr: e.message } // 無法啟動或輸出超量:視同無輸出
+        }
         try {
             const j = JSON.parse(r.stdout)
             if (j && typeof j === 'object') return { tree: j }
         } catch { /* 空或非 JSON,下方重試/回報 */ }
         if (attempt === 1) {
-            log(`[update-list] npm ls ${name} 無有效輸出（stdout ${((r.stdout || '').trim().length)} 字元；stderr: ${((r.stderr || '').trim().slice(0, 120))}）`)
+            log(`[update-list] npm ls ${name} 無有效輸出（stdout ${((r.stdout || '').trim().length)} 字元；stderr: ${maskDiagText(r.stderr || '', [], { oneline: true, maxLen: 120 })}）`)
         }
     }
     return { why: UNTRACED.noOutput }
@@ -109,8 +136,8 @@ function fixEdge(path) {
 
 const label = (n) => n.root ? `主系統 package.json（${n.name}）` : n.name
 
-// 計算待更新結構
-export function computeUpdateList(target, scan, exsbom, log = console.log) {
+// 計算待更新結構(非同步:逐一以 npm ls 追引入路徑,結果順序同掃描結果之順序)。timeoutMs 為單次 npm ls 之時限(毫秒,預設 NPM_LS_TIMEOUT_DEFAULT 秒;WScanDep 傳入 npmLsTimeoutMs() 之值)
+export async function computeUpdateList(target, scan, exsbom, log = console.log, { timeoutMs = NPM_LS_TIMEOUT_DEFAULT * 1000 } = {}) {
     const leaves = collectLeaves(scan, exsbom)
         .filter((l) => !PACKAGE_NOTES[l.name]) // vue/xlsx 屬已知案例(見報告),不列入連鎖更新
     const byOrigin = new Map()   // originLabel -> Map(depKey -> record)
@@ -118,7 +145,7 @@ export function computeUpdateList(target, scan, exsbom, log = console.log) {
     const untraced = [] // { name, version, ids, cvss, fixed, reason }:追不出引入路徑者
 
     for (const leaf of leaves) {
-        const ls = npmLs(target, leaf.name, log)
+        const ls = await npmLs(target, leaf.name, log, timeoutMs)
         const paths = ls.tree ? findPaths(ls.tree, leaf.name, leaf.version) : []
         if (paths.length === 0) {
             // npm ls 遇相依問題亦帶 error 而樹仍完整,故只在查無引入路徑時才依 error 區分原因

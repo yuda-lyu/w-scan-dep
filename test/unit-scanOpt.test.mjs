@@ -1,5 +1,6 @@
 import assert from 'assert'
 import vm from 'vm'
+import maskDiagCtrl from 'wsemi/src/maskDiagCtrl.mjs'
 import { parseWsdOpt, resetWarned } from '../src/scanOpt.mjs'
 import * as moduleNs from './tools/reportFixture.mjs'
 
@@ -392,6 +393,59 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
                 assert.strict.equal(parseWsdOpt({ systemName: v }).systemName, '')
             })
         }
+
+        //2026-12-15: 系統名寫入報告與日誌, 字元判定取 wsemi maskDiagCtrl(Cc、Cf、Zl、Zp)之單一實作。下列為使用端指定須拒收之各類(雙向控制、零寬、C1),
+        //  逐字元各一案(碼位以整數給, 不寫跳脫序列); 舊判定只拒 \r \n U+2028 U+2029 U+0085 NUL DEL 等, 對下列各類皆放行, 改前紅
+        let rejectedChars = [
+            ['U+202A', 0x202a], ['U+202B', 0x202b], ['U+202C', 0x202c], ['U+202D', 0x202d], ['U+202E', 0x202e], //雙向覆寫與嵌入
+            ['U+2066', 0x2066], ['U+2067', 0x2067], ['U+2068', 0x2068], ['U+2069', 0x2069], //雙向隔離
+            ['U+200E', 0x200e], ['U+200F', 0x200f], ['U+061C', 0x061c], //方向標記
+            ['U+200B', 0x200b], ['U+200C', 0x200c], ['U+200D', 0x200d], ['U+2060', 0x2060], ['U+FEFF', 0xfeff], //零寬
+            ['U+0080', 0x0080], ['U+0081', 0x0081], ['U+008F', 0x008f], ['U+0090', 0x0090], ['U+009F', 0x009f], //C1 控制(U+0085 見上表)
+            ['U+00AD', 0x00ad], //軟連字號(Cf, 屬 maskDiagCtrl 之集合而不在逐項清單內: 證明取的是 wsemi 之判定而非另寫一份清單)
+        ]
+        for (let [label, cp] of rejectedChars) {
+            let ch = String.fromCodePoint(cp)
+            it(`含 ${label}(位於中段、首尾): 視為未給(中立說法), 不拋錯`, function() {
+                assert.strict.equal(parseWsdOpt({ systemName: `範例${ch}系統` }).systemName, '')
+                assert.strict.equal(parseWsdOpt({ systemName: `${ch}範例系統` }).systemName, '')
+                assert.strict.equal(parseWsdOpt({ systemName: `範例系統${ch}` }).systemName, '')
+            })
+        }
+
+        //tab 維持放行(去前後空白後保留中段之 tab, 與改前一致); 一般文字(含中日韓、全形空白、emoji 之單一符號、一般標點)不受影響
+        it('tab 與一般文字維持放行', function() {
+            assert.strict.equal(parseWsdOpt({ systemName: '範例\t系統' }).systemName, '範例\t系統')
+            assert.strict.equal(parseWsdOpt({ systemName: '\t範例\t系統\t' }).systemName, '範例\t系統')
+            assert.strict.equal(parseWsdOpt({ systemName: 'Alpha-Beta v2.0 (測試)／日本語　全形空白' }).systemName, 'Alpha-Beta v2.0 (測試)／日本語　全形空白')
+        })
+
+        //取字元判定之單一來源: 與 wsemi maskDiagCtrl 之結果一致(以 BMP 全範圍逐碼比對, 防另寫清單而漂移)
+        it('BMP 全範圍逐碼: 被拒收者恰為 maskDiagCtrl 會改寫者(tab 除外)', function() {
+            let diff = []
+            for (let cp = 0; cp <= 0xffff; cp++) {
+                if (cp >= 0xd800 && cp <= 0xdfff) continue //孤立代理碼位不是單一字元
+                let ch = String.fromCodePoint(cp)
+                let s = `a${ch}b`
+                let masked = maskDiagCtrl(s) !== s
+                let rejected = parseWsdOpt({ systemName: s }).systemName === ''
+                //tab 先換成空白才比(isLine 放行 tab), 其餘字元之拒收與否須與 maskDiagCtrl 同
+                if (ch === '\t') {
+                    if (rejected) diff.push(cp.toString(16))
+                    continue
+                }
+                if (masked !== rejected) diff.push(cp.toString(16))
+            }
+            assert.strict.deepEqual(diff, [])
+        })
+
+        it('packageNotes.heading 含雙向控制或零寬字元: 視為未給(沿用預設標題), 不拋錯', function() {
+            for (let cp of [0x202e, 0x2066, 0x200f, 0x061c, 0x200b, 0xfeff, 0x0080]) {
+                let h = `標題${String.fromCodePoint(cp)}`
+                let o = parseWsdOpt({ packageNotes: { 'pkg-a': { heading: h, body: '說明內文' } } })
+                assert.strict.deepEqual(o.packageNotes['pkg-a'], { body: '說明內文' }, `U+${cp.toString(16)}`)
+            }
+        })
 
         it('取值拋錯(getter)視為無效, 不拋錯', function() {
             let opt = {}

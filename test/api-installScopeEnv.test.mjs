@@ -17,8 +17,7 @@ describe('npmInstall scope vs. caller npm settings', function() {
     this.timeout(180000)
 
     let root = path.resolve('./test/_tmp/installScopeEnv')
-    let port = 8999
-    let reg = null
+    let reg = null //夾具伺服器由作業系統配發埠(listen(0)), 與他套件同機並行時不互撞
     let seq = 0
 
     let baseEnv = () => ({
@@ -40,7 +39,7 @@ describe('npmInstall scope vs. caller npm settings', function() {
     before(async function() {
         fs.rmSync(root, { recursive: true, force: true })
         fs.mkdirSync(root, { recursive: true })
-        reg = await fakeNpmRegistry(port, scopePackages)
+        reg = await fakeNpmRegistry(0, scopePackages)
     })
 
     after(async function() {

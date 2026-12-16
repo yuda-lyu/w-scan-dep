@@ -13,7 +13,8 @@ import { makeHijackDir, withHijackedPath, bareTaskkillStatus } from './tools/tas
 //埠之監聽者之身分確認(2026-10-30, Gitea #24 之 TCP 表異常)之真實環境案: 真實之 netstat、Get-NetTCPConnection 與真實之監聽行程, 不以替身代替系統查詢
 //(替身案見 unit-exsbom.test.mjs〈exsbom portListeners 與 ownsPort〉)。Windows 11 26300(KB5127936)之系統 TCP 狀態值錯誤,
 //netstat 會整列漏列新起之監聽(本機實測新起之監聽約半數不在 netstat 輸出中), 修前以 netstat 全表判定之 ownsPort 因而隨機誤判。
-//埠固定且 ≥ 8000(不隨機): 本檔 8991~8996、9001, 他檔已用 8985、8987~8989(hangRegistry)、8997(api-installScope)、8998(api-wsdEntry)、8999(api-installScopeEnv)、18080~18180(ex-sbom)。
+//埠固定且 ≥ 8000(不隨機): 本檔 8991~8996、9001, 他檔之夾具伺服器皆改由作業系統配發(listen(0)), 另有 18080~18180(ex-sbom 之候選埠)。
+//本檔之埠為被測之「埠之監聽者查詢」之對象(netstat 與 Get-NetTCPConnection 查指定埠, 且須與 ex-sbom 之候選埠規則並存), 故固定不改。
 //只綁本機迴圈位址, 不觸發防火牆詢問
 describe('exsbom 埠之監聽者之身分確認(真實環境)', function() {
     this.timeout(180000)
@@ -248,6 +249,28 @@ describe('exsbom 埠之監聽者之身分確認(真實環境)', function() {
         let hijackDir = makeHijackDir(path.join(root, 'hijack'))
         assert.strict.strictEqual(await withHijackedPath(hijackDir, () => bareTaskkillStatus()), 1, '前提: 裸名 taskkill 於 PATH 置換後為假檔')
         await sd777(hijackDir)
+    })
+
+    //2026-12-15(mutcheck 補案, sd1221 exsbom M016~M018): stopChild 對殺樹指令之單次時限(15 秒)確實傳給 wsemi execProcessKillPidSync
+    //(未給時 wsemi 預設 10 秒; 殺樹指令卡住時以此限定其阻塞事件迴圈之時間)。包一層記錄之 spawnSync 並轉交真實者, 不改變殺樹之行為(樹狀收尾照常完成)
+    it('stopChild 對 taskkill 帶單次時限 15 秒(經真實之樹狀收尾記錄其呼叫選項)', async function() {
+        let bak = cp.spawnSync
+        let seen = []
+        cp.spawnSync = (cmd, args, o) => {
+            if (/taskkill\.exe$/i.test(String(cmd))) seen.push({ timeout: o && o.timeout, args })
+            return bak(cmd, args, o)
+        }
+        syncBuiltinESMExports()
+        try {
+            await sd777(null)
+        }
+        finally {
+            cp.spawnSync = bak
+            syncBuiltinESMExports()
+        }
+        assert.strict.ok(seen.length >= 1, 'stopChild 應呼叫 taskkill')
+        assert.strict.deepStrictEqual(seen.map((s) => s.timeout), seen.map(() => 15000))
+        assert.strict.ok(seen.every((s) => s.args.includes('/T') && s.args.includes('/F')), '樹狀(/T)強制(/F)結束')
     })
 
 })

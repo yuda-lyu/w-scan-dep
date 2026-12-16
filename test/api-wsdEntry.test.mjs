@@ -10,7 +10,7 @@ import { makeRelease, putMirror, makeFakePkg, withEnv } from './tools/fakeBins.m
 import { hangRegistry } from './tools/hangRegistry.mjs'
 import { fakeNpmRegistry } from './tools/fakeNpmRegistry.mjs'
 import { scopePackages, scopeProject, scopeInstalled, scopeNotInstalled } from './tools/scopeFixture.mjs'
-import { writeScanOutput, fakeChildOk, fakeToolOk } from './tools/wsdStubs.mjs'
+import { writeScanOutput, fakeChildOk, fakeToolOk, fakeLsChild, fakeLsHang } from './tools/wsdStubs.mjs'
 
 
 //規格: 外部執行檔之存放下載校驗與離線(制式規格)§9 套件層測試: 無法注入fetch之入口(主函數WScanDep)須攔截全域fetch並斷言未被呼叫,
@@ -40,11 +40,13 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     let exMode = 'throw'
     let npmMode = 'ok'
     let hangName = null
-    let hangPort = 8989
+    let hangPort = 0 //卡住之假 registry 之埠: 由作業系統配發(listen(0)), 於各案起伺服器後取得
     //brokenResult為掃描結果檔名('grype.json'、'osv.json'): 該工具寫出後覆寫成截斷之內容(離開碼仍0)
     let brokenResult = null
-    //npmLsMode為'empty'時 npm ls 無任何輸出(待更新清單之引入路徑追不出)
+    //npmLsMode為'empty'時 npm ls 無任何輸出(待更新清單之引入路徑追不出); 'hang'時 npm ls 永不結束(逾時, 見 W_NPM_LS_TIMEOUT); 'real'為真實 npm ls
     let npmLsMode = 'real'
+    let lsCalls = []
+    let lsCwds = [] //各 npm ls 之工作目錄(須為掃描目標 fdOut/test)
     let breakResult = (args) => {
         let p = args.map((a) => a.slice(a.indexOf('=') + 1)).find((a) => brokenResult && path.basename(a) === brokenResult)
         if (p) fs.writeFileSync(p, '{ "truncated":')
@@ -103,8 +105,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
                 writeScanOutput(c, args, cycleSpdx)
                 return { status: 0, stdout: '', stderr: '' }
             }
-            if (npmLsMode === 'empty' && /^npm ls /.test(c)) return { status: 1, stdout: '', stderr: 'SECRET-NPM-STDERR' }
-            return spawnSyncBak(cmd, args, opt) //netstat、netsh、npm ls等照常
+            return spawnSyncBak(cmd, args, opt) //netstat、netsh等照常
         }
         cp.spawn = (cmd, ...rest) => {
             let c = String(cmd)
@@ -118,6 +119,15 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
                 let opt = rest.find((v) => v && !Array.isArray(v) && typeof v === 'object')
                 calls.push({ kind: 'npm', cmd: c, cwd: opt && opt.cwd, env: opt && opt.env, callerInclude: process.env.npm_config_include })
                 return npmMode === 'real' ? spawnBak(cmd, ...rest) : fakeChildOk()
+            }
+            //待更新清單追引入路徑之 npm ls(src/updatelist.mjs 經 runTool 以 spawn 啟動): 照常執行真實 npm, 或依 npmLsMode 給無輸出/永不結束之替身; 不計入 calls(呼叫序列斷言不變), 另記於 lsCalls
+            if (/^npm ls /.test(c)) {
+                lsCalls.push(c)
+                let lsOpt = rest.find((v) => v && !Array.isArray(v) && typeof v === 'object')
+                lsCwds.push(lsOpt && lsOpt.cwd)
+                if (npmLsMode === 'empty') return fakeLsChild({ status: 1, stdout: '', stderr: 'SECRET-NPM-STDERR' })
+                if (npmLsMode === 'hang') return fakeLsHang()
+                return spawnBak(cmd, ...rest)
             }
             //經 w-playwright 啟動之瀏覽器(playwright-core 於 ms-playwright 下之 chrome/headless_shell)經同一 child_process 啟動:照常、不記錄
             if (/ms-playwright/i.test(c)) return spawnBak(cmd, ...rest)
@@ -164,6 +174,8 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         hangName = null
         brokenResult = null
         npmLsMode = 'real'
+        lsCalls = []
+        lsCwds = []
     })
 
     it(`should export ensureBins as the static property WScanDep.ensureBins without adding a named export (D1, E2)`, async function() {
@@ -402,7 +414,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     //建議w-scan-dep修正.md(Gitea #24)三(主控裁定 5):W_NPM_INSTALL_TIMEOUT 之時限確實用於 WScanDep 之 npm install
     it(`should stop npm install with a timeout error from W_NPM_INSTALL_TIMEOUT when the registry never responds, before scanning`, async function() {
         npmMode = 'real'
-        let reg = await hangRegistry(8987)
+        let reg = await hangRegistry(0)
         let cacheRoot = path.join(fdt, 'cache-f')
         let out = path.join(fdt, 'out-f')
         let prj = path.join(fdt, 'prj-dep', 'package.json')
@@ -461,7 +473,8 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         it(`should stop with a timeout error naming ${t.name} from ${t.env} when ${t.name} never finishes, killing its whole process tree and not running the later tools`, async function() {
             this.timeout(40000) //時限 8 秒(須長於替身之根行程與孫行程兩個 node 啟動並連線所需之時間); 此上限只防懸置
             hangName = t.name
-            let reg = await hangRegistry(hangPort)
+            let reg = await hangRegistry(0)
+            hangPort = reg.port
             let cacheRoot = path.join(fdt, `cache-h-${t.name}`)
             let out = path.join(fdt, `out-h-${t.name}`)
             let err
@@ -478,7 +491,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
                 await reg.close()
             }
             assert.strict.equal(err instanceof Error, true)
-            assert.strict.equal(err.message, `${t.name} 逾時(超過 8 秒未完成),已結束 ${t.name} 子行程樹;可設環境變數 ${t.env}(秒)調整時限`)
+            assert.strict.equal(err.message, `${t.name} 逾時(超過 8 秒未完成),已結束 ${t.name} 子行程樹(已脫離父子鏈之行程不在內);可設環境變數 ${t.env}(秒)調整時限`)
             assert.strict.ok(ms >= 8000 - 50, String(ms))
             assert.strict.deepStrictEqual(calls.map((v) => v.kind), ['npm', ...t.before]) //逾時之工具為最後一個被啟動者
             assert.strict.equal(fs.existsSync(path.join(out, 'result.json')), false)
@@ -516,16 +529,56 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
         assert.strict.ok(!fs.readFileSync(path.join(out, 'result.json'), 'utf8').includes('SECRET-NPM-STDERR'))
     })
 
-    it(`should reject a syft, grype or osv-scanner time limit that is not a positive number before obtaining the tools or writing anything`, async function() {
+    //2026-12-15: npm ls(待更新清單追引入路徑)改非同步並加單次時限 W_NPM_LS_TIMEOUT: npm ls 永不結束時逾時, 該套件列為追不出(固定原因), 整體照常 resolve、其他結果檔照常寫出
+    it(`should still resolve when npm ls never ends within W_NPM_LS_TIMEOUT, listing the package as untraced with a fixed reason`, async function() {
+        //W_NPM_LS_TIMEOUT 確實傳到 computeUpdateList: 若漏傳則用預設 60 秒, 本案於 30 秒內即以逾時失敗, 不拖到預設時限(整體流程其餘步驟為替身, 數秒內完成)
+        this.timeout(30000)
+        npmLsMode = 'hang'
+        let cacheRoot = path.join(fdt, 'cache-lh')
+        let out = path.join(fdt, 'out-lh')
+        //WScanDep 之日誌為 console.log: 暫時攔截記錄(不轉出), 以斷言(a)起查前之說明行寫明單次時限與環境變數名, (b)更新清單之日誌行確實由 WScanDep 之 log 輸出
+        let lines = []
+        let logBak = console.log
+        console.log = (...a) => {
+            lines.push(a.join(' '))
+        }
+        let t0 = Date.now()
+        let r = null
+        try {
+            r = await withEnv({ W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1', W_NPM_LS_TIMEOUT: '1' }, () => WScanDep(fpIn, out))
+        }
+        finally {
+            console.log = logBak
+        }
+        assert.strict.equal(r, 'ok')
+        assert.strict.ok(Date.now() - t0 >= 1000, '逾時須經過設定之時限')
+        assert.strict.ok(lines.includes('[update-list] 以 npm ls 追各風險套件之引入路徑(單次時限 1 秒,環境變數 W_NPM_LS_TIMEOUT 可調)...'), lines.filter((v) => v.includes('update-list')).join('\n'))
+        assert.strict.ok(lines.some((v) => /^\[update-list\] npm ls semver 逾時\(超過 1 秒未完成\),結束 npm ls semver 子行程樹\(PID 0\)未確認成功\(taskkill 離開碼 null\);可設環境變數 W_NPM_LS_TIMEOUT\(秒\)調整時限$/.test(v)), lines.filter((v) => v.includes('update-list')).join('\n'))
+        assert.strict.ok(lines.includes('[update-list] semver@7.0.0 追不出引入路徑：npm ls 逾時未完成（可設環境變數 W_NPM_LS_TIMEOUT 調整時限）'), lines.filter((v) => v.includes('update-list')).join('\n'))
+        //npm ls 於掃描目標(fdOut/test, 即隔離安裝之資料夾)執行, 非行程之工作目錄
+        assert.strict.deepStrictEqual(lsCwds, [path.join(out, 'test')])
+        let j = JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8'))
+        assert.strict.deepStrictEqual(j.updateList.origins, [])
+        assert.strict.deepStrictEqual(j.updateList.untraced.map((v) => `${v.name}@${v.version} ${v.reason}`), ['semver@7.0.0 npm ls 逾時未完成（可設環境變數 W_NPM_LS_TIMEOUT 調整時限）'])
+        //逾時不重試: 該套件只起一次 npm ls
+        assert.strict.deepStrictEqual(lsCalls, ['npm ls semver --json'])
+        let up = fs.readFileSync(path.join(out, '待更新套件.md'), 'utf8')
+        assert.strict.ok(up.includes('無法追出引入路徑之套件') && up.includes('**semver@7.0.0**') && !up.includes('本次無需連鎖更新之項目'), up)
+        //漏洞清單不受影響
+        assert.strict.ok(fs.readFileSync(path.join(out, 'result.md'), 'utf8').includes('semver(7.0.0) → GHSA-c2qf-rxjj-qqgw'))
+    })
+
+    it(`should reject a syft, grype, osv-scanner or npm ls time limit that is not a positive number before obtaining the tools or writing anything`, async function() {
         let cacheRoot = path.join(fdt, 'cache-i')
         let out = path.join(fdt, 'out-i')
-        for (let name of ['W_SYFT_TIMEOUT', 'W_GRYPE_TIMEOUT', 'W_OSV_SCANNER_TIMEOUT']) {
-            for (let v of ['0', 'abc', '2147484']) {
+        for (let name of ['W_SYFT_TIMEOUT', 'W_GRYPE_TIMEOUT', 'W_OSV_SCANNER_TIMEOUT', 'W_NPM_LS_TIMEOUT']) {
+            for (let v of ['0', 'abc', '2147484', 'SECRET-token']) {
                 let err = await withEnv({ [name]: v, W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1' }, () => {
                     return WScanDep(fpIn, out).then(() => null, (e) => e)
                 })
                 assert.strict.equal(err instanceof Error, true, `${name}=${v}`)
-                assert.strict.equal(err.message.includes(`環境變數 ${name} 須為正數`) && err.message.includes(`「${v}」`), true, err.message)
+                //訊息只帶變數名與範圍, 不回顯輸入值
+                assert.strict.equal(err.message, `環境變數 ${name} 須為正數(秒,至多 2147483)`)
             }
         }
         assert.strict.deepStrictEqual(calls, [])
@@ -539,7 +592,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     //result.json 之 scope、result.md 與待更新套件.md 寫明範圍
     it(`should scan only the dependencies tree: devDependencies are not installed, the update list holds only the production paths, and the scope is stated in result.json, result.md and the update list (Gitea #27)`, async function() {
         npmMode = 'real'
-        let reg = await fakeNpmRegistry(8998, scopePackages)
+        let reg = await fakeNpmRegistry(0, scopePackages)
         let cacheRoot = path.join(fdt, 'cache-j')
         let out = path.join(fdt, 'out-j')
         let prj = path.join(fdt, 'prj-scope', 'package.json')
@@ -587,7 +640,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     //交給安裝子行程之環境副本已移除該二項, 而呼叫端之 process.env 不變
     it(`should keep the dependencies scope true when the caller environment sets npm_config_include=dev and npm_config_production=false (Gitea #27, run02)`, async function() {
         npmMode = 'real'
-        let reg = await fakeNpmRegistry(8998, scopePackages)
+        let reg = await fakeNpmRegistry(0, scopePackages)
         let cacheRoot = path.join(fdt, 'cache-k')
         let out = path.join(fdt, 'out-k')
         let prj = path.join(fdt, 'prj-scope-env', 'package.json')
@@ -629,7 +682,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     //此時未進入掃描(不啟動 syft／grype／osv-scanner／ex-sbom), 不寫出 result.json／result.md／待更新套件.md
     it(`should reject without writing any result when a dev package is installed in spite of --omit=dev (user-level include=dev), never stating scope dependencies (Gitea #27, run02)`, async function() {
         npmMode = 'real'
-        let reg = await fakeNpmRegistry(8998, scopePackages)
+        let reg = await fakeNpmRegistry(0, scopePackages)
         let cacheRoot = path.join(fdt, 'cache-l')
         let out = path.join(fdt, 'out-l')
         let prj = path.join(fdt, 'prj-scope-rc', 'package.json')
@@ -662,11 +715,11 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     })
 
     //主控裁定(隔離安裝沿用呼叫端專案之倉庫設定, 規則帳本 R-NPM-REGISTRY-01): 隔離安裝(fdOut/test)只複製 package.json, npm 之專案層 .npmrc 取自安裝目錄,
-    //讀不到呼叫端專案層之 .npmrc。以下以真實 npm 對本機假 registry(A 埠 8975、B 埠 8976、scope 專用 S 埠 8977; 夾具 test/tools/scopeFixture.mjs)走 WScanDep 全流程(掃描工具為替身);
+    //讀不到呼叫端專案層之 .npmrc。以下以真實 npm 對本機假 registry(A、B 與 scope 專用 S 各一, 埠由作業系統配發; 夾具 test/tools/scopeFixture.mjs)走 WScanDep 全流程(掃描工具為替身);
     //使用者層與全域設定檔以 npm_config_userconfig／globalconfig 指向本案暫存夾, npm_config_registry 清除, 不動使用者之 ~/.npmrc;
     //取得失敗各形態以替身 npm(test/tools/fakeNpm/, 置於 PATH 前端)模擬。npm 本身之輸出(stdio 繼承)不在 console 攔截範圍
     describe(`the registry settings of the calling project (R-NPM-REGISTRY-01)`, function() {
-        let ports = { A: 8975, B: 8976, S: 8977 }
+        let ports = { A: 0, B: 0, S: 0 } //夾具伺服器由作業系統配發埠(listen(0)), 於 beforeEach 起伺服器後取得
         let regs = {}
         let rseq = 0
         let emptyGlobal = ''
@@ -735,9 +788,12 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
             emptyGlobal = wr(path.join(fdt, 'rg', 'empty-global.npmrc'), '\n')
         })
         beforeEach(async function() {
-            regs.A = await fakeNpmRegistry(ports.A, scopePackages)
-            regs.B = await fakeNpmRegistry(ports.B, {}) //解析不到任何套件
-            regs.S = await fakeNpmRegistry(ports.S, { '@acme/lib': { '1.0.0': {} } })
+            regs.A = await fakeNpmRegistry(0, scopePackages)
+            regs.B = await fakeNpmRegistry(0, {}) //解析不到任何套件
+            regs.S = await fakeNpmRegistry(0, { '@acme/lib': { '1.0.0': {} } })
+            ports.A = regs.A.port
+            ports.B = regs.B.port
+            ports.S = regs.S.port
             npmMode = 'real'
         })
         afterEach(async function() {

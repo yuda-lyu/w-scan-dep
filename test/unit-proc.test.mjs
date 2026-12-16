@@ -1,7 +1,9 @@
 import assert from 'assert'
 import { EventEmitter } from 'events'
-import { spawn } from 'child_process'
-import { runTool, timeoutMsFromEnv, fmtMs, within, waitChild, killNote } from '../src/proc.mjs'
+import { PassThrough } from 'stream'
+import cp, { spawn } from 'child_process'
+import { syncBuiltinESMExports } from 'module'
+import { runTool, timeoutMsFromEnv, fmtMs, within, waitChild, killNote, killTree } from '../src/proc.mjs'
 
 
 //外部指令之時限執行(src/proc.mjs): runTool收集輸出並回傳離開碼, 不因非0離開碼拋錯(osv-scanner有漏洞時回1), 無法啟動與輸出超量拋「執行錯誤」;
@@ -27,11 +29,12 @@ describe('proc', function() {
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: ' 5 ' }), 5000)
         })
 
-        it('非正數、非十進位數字、不足 1 毫秒或超過計時器上限(2147483 秒)即拋錯, 訊息含變數名與原值', function() {
+        it('非正數、非十進位數字、不足 1 毫秒或超過計時器上限(2147483 秒)即拋錯, 訊息只帶變數名與範圍, 不回顯原值', function() {
             //超過 2^31-1 毫秒時 setTimeout 會改為 1 毫秒, 工具將立即被判逾時; 不足 1 毫秒者同樣被改為 1 毫秒; 0x10 等進位寫法 Number() 會收下(16 秒), 但非「正數秒」之本意
-            for (let v of ['0', '-5', 'abc', '20m', 'Infinity', 'NaN', '2147484', '0x10', '0b11', '1e-7', '1_0']) {
+            //訊息不回顯輸入值(值可能含機密或控制字元): 固定訊息, 任何原值皆相同
+            for (let v of ['0', '-5', 'abc', '20m', 'Infinity', 'NaN', '2147484', '0x10', '0b11', '1e-7', '1_0', 'SECRET-token\nline2']) {
                 assert.strict.throws(() => timeoutMsFromEnv('W_X', 600, { W_X: v }), (err) => {
-                    assert.strict.ok(err.message.includes('環境變數 W_X 須為正數') && err.message.includes(`「${v}」`), err.message)
+                    assert.strict.strictEqual(err.message, '環境變數 W_X 須為正數(秒,至多 2147483)')
                     return true
                 })
             }
@@ -109,6 +112,77 @@ describe('proc', function() {
             assert.strict.deepStrictEqual(r, { timedOut: false, code: 7, error: null })
         })
 
+        //2026-12-15 殺樹改經 wsemi execProcessKillPidSync(returnDetail): 離開碼 128 之判讀取明細之 notFound, 不再自行比對 128
+        it('殺樹找不到該行程(離開碼 128): killTree 回 notFound 與 code 128, 並以 child.kill() 後援', function() {
+            let killed = 0
+            let c = new EventEmitter()
+            c.kill = () => {
+                killed++
+            }
+            let d = killTree(deadPid(), c)
+            assert.strict.strictEqual(d.notFound, true)
+            assert.strict.strictEqual(d.code, 128)
+            assert.strict.strictEqual(d.ok, false)
+            assert.strict.strictEqual(d.timedOut, false)
+            assert.strict.strictEqual(killed, 1)
+        })
+
+        it('PID 無效(wsemi 不殺任何行程): killTree 回 ok 為 false 之明細(code 為 null), 並以 child.kill() 後援; 未給 child 時不拋錯', function() {
+            let killed = 0
+            let c = new EventEmitter()
+            c.kill = () => {
+                killed++
+            }
+            for (let pid of [0, -5, 1.5, 'abc', undefined, null]) {
+                let d = killTree(pid, c)
+                assert.strict.deepStrictEqual({ ok: d.ok, code: d.code, notFound: d.notFound, timedOut: d.timedOut }, { ok: false, code: null, notFound: false, timedOut: false }, String(pid))
+            }
+            assert.strict.strictEqual(killed, 6)
+            assert.strict.strictEqual(killTree(0).ok, false)
+        })
+
+        //mutcheck 補案(sd1221 proc M009/M013): PID 無效時回傳之明細各欄(含 pid 為 null、說明為 invalid pid)逐一釘住, 呼叫端(waitChild、killNote)讀其欄位
+        it('PID 無效: killTree 回傳明細各欄固定(pid 為 null、msg 為 invalid pid), 不缺欄', function() {
+            let want = { ok: false, pid: null, code: null, notFound: false, timedOut: false, msg: 'invalid pid' }
+            for (let pid of [0, -5, 1.5, 'abc', undefined, null]) {
+                assert.strict.deepStrictEqual(killTree(pid), want, String(pid))
+            }
+        })
+
+        //mutcheck 補案(sd1221 proc M003): 殺樹指令之單次時限(15 秒)確實傳給 wsemi(未給時 wsemi 預設為 10 秒); 替身 spawnSync 回逾時, 不殺任何行程
+        it('killTree 對殺樹指令(taskkill 或 ps)帶單次時限 15 秒, 逾時回 timedOut 為 true 之明細並以 child.kill() 後援', function() {
+            let bak = cp.spawnSync
+            let calls = []
+            let killed = 0
+            cp.spawnSync = (file, args, o) => {
+                calls.push({ name: String(file), timeout: o && o.timeout })
+                return { error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, signal: 'SIGTERM', stdout: null, stderr: null, pid: 0, output: null }
+            }
+            syncBuiltinESMExports()
+            try {
+                let d = killTree(4321, { kill: () => killed++ })
+                assert.strict.strictEqual(d.ok, false)
+                assert.strict.strictEqual(d.timedOut, true)
+                assert.strict.strictEqual(d.code, null)
+                assert.strict.ok(calls.length >= 1, '殺樹應呼叫 spawnSync')
+                assert.strict.deepStrictEqual(calls.map((c) => c.timeout), calls.map(() => 15000))
+                assert.strict.strictEqual(killed, 1)
+            }
+            finally {
+                cp.spawnSync = bak
+                syncBuiltinESMExports()
+            }
+        })
+
+        it('逾時後行程確實結束但殺樹並非「找不到行程」(PID 無效而改以 child.kill()): 仍報逾時, killStatus 為 null', async function() {
+            let c = new EventEmitter()
+            c.pid = 0
+            c.kill = () => c.emit('exit', null)
+            let r = await waitChild(c, 20, 'exit')
+            assert.strict.deepStrictEqual(r, { timedOut: true, pid: 0, killStatus: null, gone: true })
+            assert.strict.strictEqual(killNote(r, '安裝'), '結束安裝子行程樹(PID 0)未確認成功(taskkill 離開碼 null)')
+        })
+
         //SD-B1: 真實行程於時限內自行結束 → 不報逾時(不依賴 taskkill 找不到行程之 128 判斷; 該分支見上案之替身)
         it('真實子行程於時限內自行結束: 回傳其離開碼, 不報逾時', async function() {
             let child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(4), 200)'], { stdio: 'ignore', windowsHide: true })
@@ -116,9 +190,10 @@ describe('proc', function() {
             assert.strict.deepStrictEqual(r, { timedOut: false, code: 4, error: null })
         })
 
-        it('killNote: 已確認結束時寫「已結束…子行程樹」, 否則寫「未確認成功」與 taskkill 離開碼', function() {
-            assert.strict.strictEqual(killNote({ gone: true, killStatus: 0, pid: 5 }, '安裝'), '已結束安裝子行程樹')
-            assert.strict.strictEqual(killNote({ gone: true, killStatus: 0, pid: 5 }, ' syft '), '已結束 syft 子行程樹')
+        //taskkill /T 依呼叫當下之父子關係追樹: 中間父行程已結束者, 其子孫不在內; 故「已結束」之說明須附此範圍(不得宣稱全部子孫皆已結束)
+        it('killNote: 已確認結束時寫「已結束…子行程樹(已脫離父子鏈之行程不在內)」, 否則寫「未確認成功」與 taskkill 離開碼', function() {
+            assert.strict.strictEqual(killNote({ gone: true, killStatus: 0, pid: 5 }, '安裝'), '已結束安裝子行程樹(已脫離父子鏈之行程不在內)')
+            assert.strict.strictEqual(killNote({ gone: true, killStatus: 0, pid: 5 }, ' syft '), '已結束 syft 子行程樹(已脫離父子鏈之行程不在內)')
             assert.strict.strictEqual(killNote({ gone: false, killStatus: 0, pid: 5 }, ' syft '), '結束 syft 子行程樹(PID 5)未確認成功(taskkill 離開碼 0)')
             assert.strict.strictEqual(killNote({ gone: true, killStatus: 1, pid: 5 }, '安裝'), '結束安裝子行程樹(PID 5)未確認成功(taskkill 離開碼 1)')
         })
@@ -157,6 +232,16 @@ describe('proc', function() {
             let err = await runTool('C:\\w-scan-dep-not-exist\\tool.exe', [], opt).then(() => null, (e) => e)
             assert.strict.ok(err instanceof Error)
             assert.strict.match(err.message, /^tool 執行錯誤: /)
+            assert.strict.strictEqual(err.timedOut, undefined, '非逾時之失敗不帶 timedOut 旗標')
+        })
+
+        //mutcheck 補案(sd1221 proc M046/M047): 逾時之錯誤物件帶 timedOut: true(呼叫端 npm ls 之時限處置以此區分逾時與其他失敗, 不靠訊息文字)
+        it('逾時: 結束子行程樹後拋錯, 訊息含稱呼與環境變數名, 錯誤物件之 timedOut 為 true', async function() {
+            let code = 'setInterval(() => {}, 1e9); setTimeout(() => process.exit(0), 60000).unref()'
+            let err = await runTool(node, ['-e', code], { ...opt, timeoutMs: 400 }).then(() => null, (e) => e)
+            assert.strict.ok(err instanceof Error)
+            assert.strict.strictEqual(err.timedOut, true)
+            assert.strict.match(err.message, /^tool 逾時\(超過 0\.4 秒未完成\),已結束 tool 子行程樹\(已脫離父子鏈之行程不在內\);可設環境變數 W_TOOL_TIMEOUT\(秒\)調整時限$/)
         })
 
         //SD-B2: runTool 維持自寫(不改 wsemi execCli): 輸出遠大於 1 MB 時須完整收集, 不截斷、不拋錯(execCli 預設 maxBuffer 為字元數, 超出時 ok 仍為 true 而只標 truncated)
@@ -185,6 +270,64 @@ describe('proc', function() {
             let err = await runTool(node, ['-e', code], { ...opt, maxBuffer: 100 }).then(() => null, (e) => e)
             assert.strict.ok(err instanceof Error)
             assert.strict.match(err.message, /^tool 執行錯誤: 輸出超過 100 位元組$/)
+        })
+
+        //spec(runTool): 以 exit 判定結束, 其後最多再等 STREAM_GRACE_MS(2 秒)讓輸出串流收尾; 逾時之分支不等串流。
+        //攔截 spawn 給定事件之先後(真實行程之串流多半早於 exit 讀完, 無法決定性地重現「exit 之後才到」)
+        describe('輸出串流之收尾(攔截 spawn)', function() {
+            let fakeChild = () => {
+                let c = new EventEmitter()
+                c.pid = 0 //無效之 PID: wsemi 不殺任何行程, killTree 改呼叫 child.kill()
+                c.stdout = new PassThrough()
+                c.stderr = new PassThrough()
+                c.unref = () => {}
+                c.kill = () => {}
+                return c
+            }
+            let spawnWith = (c, fn) => {
+                let bak = cp.spawn
+                cp.spawn = () => c
+                syncBuiltinESMExports()
+                try {
+                    return fn()
+                }
+                finally {
+                    cp.spawn = bak
+                    syncBuiltinESMExports()
+                }
+            }
+
+            it('exit 之後、收尾時限內才到之輸出仍收得到', async function() {
+                let c = fakeChild()
+                let p = spawnWith(c, () => runTool('tool.exe', [], opt))
+                c.emit('exit', 0)
+                setTimeout(() => {
+                    if (!c.stdout.destroyed) c.stdout.write('late')
+                    setImmediate(() => c.emit('close', 0))
+                }, 200)
+                let r = await p
+                assert.strict.strictEqual(r.stdout, 'late')
+                assert.strict.strictEqual(c.stdout.destroyed, true)
+                assert.strict.strictEqual(c.stderr.destroyed, true)
+            })
+
+            it('逾時之分支不等串流收尾: 子行程已結束而串流始終不關閉, 仍立即拋逾時並卸下串流', async function() {
+                let c = fakeChild()
+                //kill() 後 1 秒之見證計時器: 早於「再等 2 秒收尾」之計時器到期(依到期先後, 不受負載影響)
+                let witness = new Promise((resolve) => {
+                    c.kill = () => {
+                        setTimeout(() => resolve('尚未拋出'), 1000)
+                        setImmediate(() => c.emit('exit', null))
+                    }
+                })
+                let p = spawnWith(c, () => runTool('tool.exe', [], { ...opt, timeoutMs: 20 })).then(() => 'resolved', (e) => e)
+                let first = await Promise.race([p, witness])
+                assert.strict.strictEqual(first && first.timedOut, true, String(first))
+                assert.strict.strictEqual(c.stdout.destroyed, true)
+                assert.strict.strictEqual(c.stderr.destroyed, true)
+                await p
+            })
+
         })
 
     })

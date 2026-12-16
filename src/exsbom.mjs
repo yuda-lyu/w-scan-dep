@@ -17,11 +17,15 @@
 //  1) 身分確認之查詢逾時預設 20 秒(wsemi 預設 10 秒),暫時性失敗有界重試(ownsPortRetry,最多 3 輪);仍失敗才拋錯(fail-closed,不以 netstat 之部分結果代替);
 //  2) 結束後之釋放確認不再起 PowerShell(改 netstat,只影響 log 訊息);
 //  3) stopChild 先以 taskkill /F /T 樹狀結束本次子程序及其子孫。)
+// (2026-12-15 修正:ownsPortRetry 改用 wsemi pmRetry,portListeners 改用 returnDetail,stopChild 之殺樹改用 wsemi execProcessKillPidSync。)
 import { mkdir, rm, mkdtemp, readdir, rmdir, readFile, writeFile, open } from 'node:fs/promises'
 import { spawn, spawnSync } from 'node:child_process'
 import { join, basename } from 'node:path'
 import wpw from 'w-playwright'
 import execProcessPortPidsSync from 'wsemi/src/execProcessPortPidsSync.mjs'
+import execProcessKillPidSync from 'wsemi/src/execProcessKillPidSync.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import pmRetry from 'wsemi/src/pmRetry.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
 import isPidAlive from 'wsemi/src/isPidAlive.mjs'
@@ -37,6 +41,9 @@ const READY_MS = 90000 // 每次嘗試之就緒期限(牆鐘)
 const QUERY_TIMEOUT_MS = 20000
 const QUERY_TRIES = 3
 const QUERY_RETRY_MS = 1000
+// 系統工具(netstat、netsh、tasklist)之單次時限:改前無時限(系統工具卡住則整個掃描卡住)。逾時之處置依各站:netstat 失敗即拋錯(fail-closed),
+// netsh 略過該族(只少一份保留埠段,bind 失敗即換埠),tasklist 回空表(只影響提示訊息)
+const SYS_TOOL_MS = 30000
 
 // netstat -ano 之 TCP 監聽列 → Map<port, Set<pid>>,只供選埠(listeningPorts)之全表快照。監聽列只以外部位址 0.0.0.0:0/[::]:0 判定,
 // 不看狀態欄:在地化之狀態字不可靠,且 Windows 11 26300(KB5127936)之 TCP 狀態值錯誤,對外連線可被列為 LISTENING(2026-10-30 起不再以 LISTENING 為或條件)。
@@ -59,7 +66,7 @@ export function parseNetstat(text) {
 // 執行 netstat 取全表快照,只供選埠(漏列只會多選到實際被占用之埠:bind 失敗或身分確認不符即換埠,有 MAX_ATTEMPTS 重試);失敗即拋錯(不可把「查不到」當成「沒人占用」)。
 // wsemi 只提供單一埠之查詢,不提供全表;逐埠查詢每次約 1 秒,不適用於掃描整個埠區間
 export function listeningPorts() {
-    const r = spawnSync(join(SYS32, 'netstat.exe'), ['-ano'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true })
+    const r = spawnSync(join(SYS32, 'netstat.exe'), ['-ano'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: SYS_TOOL_MS })
     if (r.error || r.status !== 0) throw new Error(`netstat 執行失敗:${r.error?.message || `exit ${r.status}`}`)
     return parseNetstat(r.stdout)
 }
@@ -71,7 +78,7 @@ export function parseExcluded(text) {
 export function excludedPorts() {
     const out = []
     for (const fam of ['ipv4', 'ipv6']) {
-        const r = spawnSync(join(SYS32, 'netsh.exe'), ['int', fam, 'show', 'excludedportrange', 'protocol=tcp'], { encoding: 'utf8', windowsHide: true })
+        const r = spawnSync(join(SYS32, 'netsh.exe'), ['int', fam, 'show', 'excludedportrange', 'protocol=tcp'], { encoding: 'utf8', windowsHide: true, timeout: SYS_TOOL_MS })
         if (!r.error && r.status === 0) out.push(...parseExcluded(r.stdout))
     }
     return out
@@ -203,11 +210,12 @@ export function exitReasonFromLog(text, { after = 20, maxChars = 1500 } = {}) {
     return s
 }
 
-// 一次 tasklist 取得 PID → 映像名稱(失敗回空表,只用於提示)
+// 一次 tasklist 取得 PID → 映像名稱(只用於提示)。執行失敗、逾時或非 0 離開碼回空表:其部分輸出(如逾時前已寫出者)不完整,不採用
 function processNames() {
-    const r = spawnSync(join(SYS32, 'tasklist.exe'), ['/FO', 'CSV', '/NH'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true })
+    const r = spawnSync(join(SYS32, 'tasklist.exe'), ['/FO', 'CSV', '/NH'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: SYS_TOOL_MS })
     const map = new Map()
-    for (const line of (r.stdout || '').split(/\r?\n/)) {
+    if (r.error || r.status !== 0) return map
+    for (const line of r.stdout.split(/\r?\n/)) {
         const m = line.match(/^"([^"]*)","(\d+)"/)
         if (m) map.set(Number(m[2]), m[1])
     }
@@ -241,13 +249,13 @@ async function waitExit(st, ms) {
     return st.exited
 }
 
-// 結束本次子程序及其子孫(樹狀):先以 taskkill /F /T 依 PID 殺整棵樹(須在父行程仍在時才殺得到其子孫;child.kill() 只終止該行程,
-// 其再起之子孫不被波及)。本次子程序尚未結束(st.exited 為 false)且 child 之 handle 仍開著,Windows 不會把該 PID 重用給他行程,故依 PID 殺樹安全。
-// taskkill 失敗或行程仍在才以 handle 終止;回傳是否已結束
+// 結束本次子程序及其子孫(樹狀):先以 wsemi execProcessKillPidSync(Windows 以 System32 絕對路徑之 taskkill /T /F)依 PID 殺整棵樹(須在父行程仍在時才殺得到其子孫;
+// child.kill() 只終止該行程,其再起之子孫不被波及)。本次子程序尚未結束(st.exited 為 false)且 child 之 handle 仍開著,Windows 不會把該 PID 重用給他行程,故依 PID 殺樹安全。
+// 殺樹之結果不採信(不論成敗):其後一律以 waitExit 觀察行程是否真的結束,未結束才以 handle 終止;回傳是否已結束
 async function stopChild(ex) {
     const { child, st } = ex
     if (st.exited || !child.pid) return true
-    spawnSync(join(SYS32, 'taskkill.exe'), ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true, timeout: 15000 })
+    execProcessKillPidSync(child.pid, { timeout: 15000 })
     if (await waitExit(st, 5000)) return true
     child.kill()
     if (await waitExit(st, 5000)) return true
@@ -266,17 +274,21 @@ async function stopChild(ex) {
 // 得不到結果之情形:netstat/PowerShell 無法執行、逾時、離開碼非 0、輸出無法解析、埠號不合法。處置為 fail-closed:不以 netstat 之部分結果代替、不以空集合代替,
 // 一律拋錯;暫時性之失敗(高負載下 PowerShell 5.1 啟動逾時)由 ownsPortRetry 有界重試,重試用盡才拋錯。
 export function portListeners(port, opt = {}) {
-    let msg = ''
-    const pids = execProcessPortPidsSync(port, {
+    // useBoth、returnDetail 置於 ...opt 之後:呼叫端之 opt 不得覆蓋(身分確認一律取聯集,且失敗與「已確認無人」靠明細之 ok 區分)。
+    // returnDetail 下之失敗訊息取自明細之 msg;唯埠號不合法(回 null)時明細不存在,其訊息只經 onTrace 之 settle 事件提供,故另取之
+    let msgNull = ''
+    const d = execProcessPortPidsSync(port, {
         timeout: QUERY_TIMEOUT_MS,
         ...opt,
         useBoth: true,
+        returnDetail: true,
         onTrace: (e) => {
-            if (e.type === 'settle') msg = e.msg
+            if (e.type === 'settle') msgNull = e.msg
         },
     })
-    if (pids === null) throw new Error(`查詢埠 ${port} 之監聽者失敗:${msg}`)
-    return pids
+    if (d === null) throw new Error(`查詢埠 ${port} 之監聽者失敗:${msgNull}`)
+    if (!d.ok) throw new Error(`查詢埠 ${port} 之監聽者失敗:${d.msg}`)
+    return d.pids
 }
 
 // 該埠之監聽 PID 集合是否恰為 {pid}
@@ -285,22 +297,22 @@ export function ownsPort(port, pid, opt = {}) {
     return { set, ok: set.size === 1 && set.has(pid) }
 }
 
-// 同 ownsPort,但查詢失敗(拋錯)時有界重試:最多 opt.tries 輪(預設 QUERY_TRIES),輪間隔 opt.retryMs(預設 QUERY_RETRY_MS)毫秒,給高負載回落之時間;
-// 已確認之結果(含「另有他服務在監聽」)不是失敗,不重試。各輪皆失敗才拋錯(fail-closed:不回傳 ok、不以空集合代替),訊息為最後一輪之原因加輪數。
-// 其餘之 opt(exec、platform、timeout)轉交 ownsPort
+// 同 ownsPort,但查詢失敗(拋錯)時有界重試(wsemi pmRetry):最多 opt.tries 輪(預設 QUERY_TRIES),輪間隔固定 opt.retryMs(預設 QUERY_RETRY_MS)毫秒,
+// 給高負載回落之時間;最後一輪失敗後不再等待。已確認之結果(含「另有他服務在監聽」)不是失敗,不重試。各輪皆失敗才拋錯(fail-closed:不回傳 ok、不以空集合代替),
+// 訊息為最後一輪之原因加實際查詢之輪數。其餘之 opt(exec、platform、timeout)轉交 ownsPort。
+// tries、retryMs 為內部與測試用:無效值(tries 非正整數、retryMs 非 0 至 2147483647 之數)依 pmRetry 視為未給(次數 3、輪間隔依輪數遞增 1000×n 毫秒、上限 15000),不再拋 TypeError 或改為 10 毫秒
 export async function ownsPortRetry(port, pid, opt = {}) {
     const { tries = QUERY_TRIES, retryMs = QUERY_RETRY_MS, ...q } = opt
-    let last
-    for (let i = 1; i <= tries; i++) {
-        try {
+    let n = 0
+    try {
+        return await pmRetry((k) => {
+            n = k
             return ownsPort(port, pid, q)
-        }
-        catch (e) {
-            last = e
-            if (i < tries) await delay(retryMs)
-        }
+        }, { maxAttempts: tries, delayMs: retryMs })
     }
-    throw new Error(`${last.message}(共查詢 ${tries} 次皆失敗)`)
+    catch (e) {
+        throw new Error(`${e.message}(共查詢 ${n} 次皆失敗)`)
+    }
 }
 
 async function probeTitle(port) {
@@ -446,14 +458,13 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
         // 上傳前剔除構成循環之關係(見 breakDependencyCycles);有剔除時上傳本次子夾內之副本(檔名不變),原檔不動
         let uploadPath = spdxPath
         if (opt.breakCycles !== false) {
-            let doc
-            try {
-                doc = JSON.parse(await readFile(spdxPath, 'utf8'))
+            // 解析失敗之訊息為固定詞彙:原生 JSON.parse 之訊息帶 SBOM 內容之片段,不寫進對外之錯誤(經 wsemi fsReadJson;同步整檔讀入,檔首 BOM 先移除一個)
+            const rj = fsReadJson(spdxPath)
+            if (rj.error) {
+                const why = rj.error instanceof SyntaxError ? '非有效 JSON' : `讀取失敗(${rj.error.code || rj.error.message || rj.error})`
+                throw new Error(`無法讀取或解析 SBOM(${spdxPath}):${why}`)
             }
-            catch (e) {
-                throw new Error(`無法讀取或解析 SBOM(${spdxPath}):${e.message}`)
-            }
-            const r = breakDependencyCycles(doc)
+            const r = breakDependencyCycles(rj.success)
             removed = r.removed
             if (removed.length) {
                 const dir = join(cwd, 'upload')

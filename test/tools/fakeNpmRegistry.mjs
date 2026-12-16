@@ -37,31 +37,11 @@ export function makeTgz(files) {
     return zlib.gzipSync(Buffer.concat(parts))
 }
 
+//fakeNpmRegistry, 本機假 npm 倉庫; port 給 0 由作業系統配發(夾具伺服器首選, 多套件同機並行時不互撞), 實際之埠與網址於回傳物件之 port 與 url
 export async function fakeNpmRegistry(port, packages) {
-    let url = `http://127.0.0.1:${port}/`
+    let url = ''
     let packuments = {}
     let tarballs = {}
-    for (let [name, versions] of Object.entries(packages)) {
-        let vs = {}
-        for (let [version, spec] of Object.entries(versions)) {
-            let { files = {}, ...fields } = spec
-            let manifest = { name, version, ...fields }
-            let tgz = makeTgz({ 'package/package.json': JSON.stringify(manifest), ...Object.fromEntries(Object.entries(files).map(([k, v]) => [`package/${k}`, v])) })
-            let file = `${name}-${version}.tgz`
-            tarballs[`/${name}/-/${file}`] = tgz
-            vs[version] = {
-                ...manifest,
-                dist: {
-                    tarball: `${url}${name}/-/${file}`,
-                    shasum: crypto.createHash('sha1').update(tgz).digest('hex'),
-                    integrity: 'sha512-' + crypto.createHash('sha512').update(tgz).digest('base64'),
-                },
-            }
-        }
-        let latest = Object.keys(vs).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).pop()
-        packuments[`/${name}`] = { name, 'dist-tags': { latest }, 'versions': vs }
-    }
-
     let requests = []
     let srv = http.createServer((req, res) => {
         let p = decodeURIComponent((req.url || '').split('?')[0])
@@ -83,7 +63,31 @@ export async function fakeNpmRegistry(port, packages) {
         srv.once('error', reject)
         srv.listen(port, '127.0.0.1', resolve)
     })
+    port = srv.address().port
+    url = `http://127.0.0.1:${port}/`
+    for (let [name, versions] of Object.entries(packages)) {
+        let vs = {}
+        for (let [version, spec] of Object.entries(versions)) {
+            let { files = {}, ...fields } = spec
+            let manifest = { name, version, ...fields }
+            let tgz = makeTgz({ 'package/package.json': JSON.stringify(manifest), ...Object.fromEntries(Object.entries(files).map(([k, v]) => [`package/${k}`, v])) })
+            let file = `${name}-${version}.tgz`
+            tarballs[`/${name}/-/${file}`] = tgz
+            vs[version] = {
+                ...manifest,
+                dist: {
+                    tarball: `${url}${name}/-/${file}`,
+                    shasum: crypto.createHash('sha1').update(tgz).digest('hex'),
+                    integrity: 'sha512-' + crypto.createHash('sha512').update(tgz).digest('base64'),
+                },
+            }
+        }
+        let latest = Object.keys(vs).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).pop()
+        packuments[`/${name}`] = { name, 'dist-tags': { latest }, 'versions': vs }
+    }
+
     return {
+        port,
         url,
         requests: () => requests.slice(),
         close: async () => {

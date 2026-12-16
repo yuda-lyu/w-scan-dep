@@ -11,13 +11,19 @@
 //  環境變數GITHUB_TOKEN(選填)只用於提高GitHub API之請求額度, 不會輸出
 //更新流程(規格U2): 執行本工具 → 跑測試 → 將bin/manifest.json推GitHub即生效(執行時取主幹清單); npm包內之基準清單於下次發布時更新
 //核對失敗(雜湊、大小不符, 或checksums與GitHub API之digest不一致)時不寫入任何檔案並以非0結束
+//連線: 取版本資訊與checksums時連不上、傳輸中斷或單次逾時(60秒, 含讀完本體)者自動重試(至多3次, 經wsemi pmRetry), 仍失敗即中止並於訊息帶錯誤碼
+//  (取自fetch之cause, 如ECONNRESET; 逾時為ETIMEDOUT); HTTP錯誤狀態、非JSON本體、網址或標頭值不合法(fetch亦拋TypeError)不重試
+//  資產之下載經fsDownloadFileVerify, 其自有之重試、時限與錯誤碼不變
+//外部程式(解壓)一律非同步執行(經wsemi execCli): 同步執行(execFileSync)會停住事件迴圈, 期間已被對方關閉之連線無從得知, 下一個請求沿用它即失敗
 import fs from 'fs'
 import path from 'path'
-import { execFileSync } from 'child_process'
 import { fileURLToPath } from 'url'
+import execCli from 'wsemi/src/execCli.mjs'
 import fsDownloadFileVerify from 'wsemi/src/fsDownloadFileVerify.mjs'
 import fsGetBinManifestEntry from 'wsemi/src/fsGetBinManifestEntry.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import nowDay2str from 'wsemi/src/nowDay2str.mjs'
+import pmRetry from 'wsemi/src/pmRetry.mjs'
 
 
 //VENDORS, 各工具之廠商資產定義(只改這段): name為清單之name(執行檔名, 須同src/config.mjs之TOOLS.exeName), asset為Windows資產之名稱樣式(須恰好符合一個),
@@ -60,28 +66,107 @@ export function tagOfUrl(url) {
 let tarProg = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'bsdtar'
 
 
-//getJson, 取JSON(GitHub API), 失敗拋錯
-async function getJson(fetch, url, headers) {
-    let res = await fetch(url, { headers })
-    if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${url}`)
+//MAX_ATTEMPTS, 連不上或傳輸中斷時之最多嘗試次數(含首次; 間隔預設為pmRetry之預設: 1秒、2秒, 測試以opt.retryDelayMs縮短)
+let MAX_ATTEMPTS = 3
+
+
+//EXTRACT_TIMEOUT_MS, 解壓之時限(毫秒)
+let EXTRACT_TIMEOUT_MS = 120000
+
+
+//REQUEST_TIMEOUT_MS, 取版本資訊與checksums之單次請求時限(毫秒, 含讀完本體); 資產下載之時限由fsDownloadFileVerify自理
+let REQUEST_TIMEOUT_MS = 60000
+
+
+//isTimeout, 單次請求逾時: AbortSignal.timeout中止fetch或讀本體時拋名稱為TimeoutError之DOMException
+function isTimeout(err) {
+    return !!err && err.name === 'TimeoutError'
+}
+
+
+//isNetErr, 是否為連線失敗(重試之對象): 逾時, 或fetch之連不上(fetch failed)與讀本體時中斷(terminated)——皆為TypeError且cause帶錯誤碼。
+//網址不合法、不支援之協定、標頭值不合法亦拋TypeError, 但無cause.code或訊息不同, 不重試; HTTP錯誤狀態、JSON解析失敗非TypeError, 不重試
+function isNetErr(err) {
+    if (isTimeout(err)) {
+        return true
     }
-    return res.json()
+    return err instanceof TypeError && (err.message === 'fetch failed' || err.message === 'terminated') && typeof (err.cause && err.cause.code) === 'string'
+}
+
+
+//netCodeOf, 連線失敗之錯誤碼(如ECONNRESET、UND_ERR_SOCKET; 逾時為ETIMEDOUT); 僅用於isNetErr為真者
+function netCodeOf(err) {
+    return isTimeout(err) ? 'ETIMEDOUT' : err.cause.code
+}
+
+
+//request, 送出請求並以read讀完本體; 連線失敗(含單次逾時)時整個請求重來(read須可重複執行), 次數用盡則以錯誤碼組訊息(原錯誤置於cause); 非連線失敗(HTTP錯誤狀態等)原樣拋出、不重試;
+//其餘TypeError(網址或標頭值不合法)之原生訊息可能回顯網址或標頭值(含token), 改以固定訊息且不附原錯誤
+async function request(fetch, url, headers, read, opt = {}) {
+    let log = opt.log || (() => {})
+    let timeoutMs = opt.requestTimeoutMs === undefined ? REQUEST_TIMEOUT_MS : opt.requestTimeoutMs
+    let popt = { maxAttempts: MAX_ATTEMPTS, shouldRetry: (r) => r.status === 'rejected' && isNetErr(r.reason), onRetry: (r, n) => log(`network error (code ${netCodeOf(r.reason)}), retry ${n}/${MAX_ATTEMPTS - 1}: ${url}`) }
+    if (opt.retryDelayMs !== undefined) {
+        popt.delayMs = opt.retryDelayMs
+    }
+    try {
+        return await pmRetry(async () => {
+            let res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}: ${url}`)
+            }
+            return await read(res)
+        }, popt)
+    }
+    catch (err) {
+        if (isNetErr(err)) {
+            throw new Error(`network error (code ${netCodeOf(err)}) after ${MAX_ATTEMPTS} attempts: ${url}`, { cause: err })
+        }
+        if (err instanceof TypeError) {
+            let code = err.cause && typeof err.cause.code === 'string' ? `, code ${err.cause.code}` : ''
+            throw new Error(`request rejected by fetch (TypeError${code}): invalid URL or header value (check GITHUB_TOKEN), not retried`)
+        }
+        throw err
+    }
+}
+
+
+//getJson, 取JSON(GitHub API), 失敗拋錯; 本體非JSON時以固定詞彙拋錯(原生SyntaxError之訊息帶本體片段, 主程式會印出)
+function getJson(fetch, url, headers, opt) {
+    let read = async (res) => {
+        try {
+            return await res.json()
+        }
+        catch (err) {
+            if (!(err instanceof SyntaxError)) {
+                throw err
+            }
+            throw new Error(`response is not valid JSON: ${url}`)
+        }
+    }
+    return request(fetch, url, headers, read, opt)
 }
 
 
 //getText, 取文字(checksums), 失敗拋錯
-async function getText(fetch, url, headers) {
-    let res = await fetch(url, { headers })
-    if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${url}`)
+function getText(fetch, url, headers, opt) {
+    return request(fetch, url, headers, (res) => res.text(), opt)
+}
+
+
+//extractMember, 以tar非同步解出壓縮檔(在fd內, 檔名nameAsset)之單一成員, 失敗拋錯(訊息帶離開碼與stderr之前段)
+async function extractMember(v, fd, nameAsset) {
+    let r = await execCli(tarProg, ['-xf', nameAsset, '--', v.member], { cwd: fd, timeoutMs: EXTRACT_TIMEOUT_MS })
+    if (!r.ok) {
+        throw new Error(`${v.key}: extract failed (${r.failReason === 'timeout' ? 'timeout' : `code ${r.code}`}): ${String(r.stderr || '').trim().slice(0, 200)}`)
     }
-    return res.text()
 }
 
 
 //genEntry, 查單一廠商之發布(opt.tag給了用該標籤, 否則為latest), 下載資產與checksums並核對, 回傳清單項與核對說明
-//opt: fetch(預設全域fetch)、api(GitHub API基底, 預設https://api.github.com)、workDir(暫存夾)、today(YYYY-MM-DD, 寫入note)、tag、token
+//opt: fetch(預設全域fetch)、api(GitHub API基底, 預設https://api.github.com)、workDir(暫存夾)、today(YYYY-MM-DD, 寫入note)、tag、token、
+//  log(連線失敗重試時之訊息輸出函數)、retryDelayMs(連線失敗重試前之等待毫秒, 未給為pmRetry之預設1秒、2秒; 測試縮短用)、
+//  requestTimeoutMs(取版本資訊與checksums之單次請求時限毫秒, 未給為60000; 測試縮短用)
 export async function genEntry(v, opt = {}) {
     let fetch = opt.fetch || globalThis.fetch
     let api = opt.api || 'https://api.github.com'
@@ -89,8 +174,9 @@ export async function genEntry(v, opt = {}) {
     if (opt.token) {
         headers.Authorization = `Bearer ${opt.token}`
     }
+    let ropt = { log: opt.log, retryDelayMs: opt.retryDelayMs, requestTimeoutMs: opt.requestTimeoutMs }
 
-    let release = await getJson(fetch, opt.tag ? `${api}/repos/${v.repo}/releases/tags/${encodeURIComponent(opt.tag)}` : `${api}/repos/${v.repo}/releases/latest`, headers)
+    let release = await getJson(fetch, opt.tag ? `${api}/repos/${v.repo}/releases/tags/${encodeURIComponent(opt.tag)}` : `${api}/repos/${v.repo}/releases/latest`, headers, ropt)
     let tag = release.tag_name
     if (typeof tag !== 'string' || tag === '') {
         throw new Error(`${v.key}: release has no tag_name`)
@@ -116,7 +202,7 @@ export async function genEntry(v, opt = {}) {
             throw new Error(`${v.key}: ${tag} has ${hs.length} checksums asset(s) matching ${v.checksums}`)
         }
         nameSums = hs[0].name
-        let sums = parseChecksums(await getText(fetch, hs[0].browser_download_url, headers))
+        let sums = parseChecksums(await getText(fetch, hs[0].browser_download_url, headers, ropt))
         fromSums = sums.get(asset.name) || ''
         if (fromSums === '') {
             throw new Error(`${v.key}: ${nameSums} has no entry for ${asset.name}`)
@@ -144,7 +230,7 @@ export async function genEntry(v, opt = {}) {
 
     //壓縮檔: 解出成員並另記其sha256與大小
     if (v.member) {
-        execFileSync(tarProg, ['-xf', asset.name, '--', v.member], { cwd: fd, windowsHide: true })
+        await extractMember(v, fd, asset.name)
         let fpMember = path.join(fd, v.member)
         if (!fs.statSync(fpMember).isFile()) {
             throw new Error(`${v.key}: member ${v.member} is not a file`)
@@ -231,9 +317,17 @@ async function main() {
         }
     })
 
-    let pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')).name
+    //讀本套件之 package.json 與現有清單: 失敗之訊息為固定詞彙, 不帶原生 JSON.parse 之內容片段(經 wsemi fsReadJson)
+    let readJson = (fp) => {
+        let r = fsReadJson(fp)
+        if (r.error) {
+            throw new Error(`cannot read ${fp}: ${r.error instanceof SyntaxError ? 'not valid JSON' : `read failed (${r.error.code || 'unknown'})`}`)
+        }
+        return r.success
+    }
+    let pkg = readJson('package.json').name
     let fpManifest = 'bin/manifest.json'
-    let cur = fs.existsSync(fpManifest) ? JSON.parse(fs.readFileSync(fpManifest, 'utf8')) : null
+    let cur = fs.existsSync(fpManifest) ? readJson(fpManifest) : null
     let workDir = path.resolve('./tmp/genBinManifest')
 
     try {

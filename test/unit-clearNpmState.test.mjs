@@ -55,6 +55,26 @@ describe('clearNpmState', function() {
         await withNoopRm(() => assert.rejects(clearNpmState(root), /清除上次安裝殘留後仍存在:.*node_modules/))
     })
 
+    //2026-12-15(第 8 項): 刪除維持 fs.rm 而不改用 wsemi fsDeleteFolderSafe／fsDeleteFileSafe 之依據: 後者拒絕以連結為標的(回 invalid fd/fp: must be a folder/file or not exist),
+    //  現行 rm 則移除連結本身而不動其指向處。node_modules 為指向他處之連結(junction)時, 本函數今日能清掉(連結移除、指向處完好), 改用 wsemi 即變成刪不掉而中止掃描
+    it('node_modules 為指向他處資料夾之 junction: 移除連結本身, 其指向處之內容完好(今日可刪者不得變成刪不掉)', async function() {
+        let real = path.join(root, '..', 'clearNpmState-real')
+        fs.rmSync(real, { recursive: true, force: true })
+        mk(path.join(real, 'keep', 'index.js'), 'keep')
+        try {
+            fs.symlinkSync(real, path.join(root, 'node_modules'), 'junction')
+            mk(path.join(root, 'package-lock.json'), '{"stale":true}')
+            await clearNpmState(root)
+            assert.strict.equal(fs.existsSync(path.join(root, 'node_modules')), false)
+            assert.strict.equal(fs.lstatSync(path.join(root, 'package-lock.json'), { throwIfNoEntry: false }), undefined)
+            assert.strict.equal(fs.readFileSync(path.join(real, 'keep', 'index.js'), 'utf8'), 'keep', '指向處之內容不得被刪')
+        }
+        finally {
+            fs.rmSync(path.join(root, 'node_modules'), { recursive: true, force: true }) //若上列失敗而連結仍在: 只移除連結本身(rm 不跟進連結)
+            fs.rmSync(real, { recursive: true, force: true })
+        }
+    })
+
     it('node_modules 被占用無法刪除時拋錯並說明,不視為已清除', async function() {
         let held = path.join(root, 'node_modules', 'a')
         mk(path.join(held, 'index.js'), '')

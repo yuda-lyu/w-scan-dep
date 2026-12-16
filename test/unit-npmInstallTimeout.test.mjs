@@ -20,12 +20,12 @@ describe('npmInstallTimeoutMs', function() {
         assert.strict.strictEqual(npmInstallTimeoutMs({ W_NPM_INSTALL_TIMEOUT: '1e3' }), 1000000)
     })
 
-    it('非正數、非數字或超過計時器上限(2147483 秒)即拋錯,訊息含變數名與原值', function() {
+    it('非正數、非數字或超過計時器上限(2147483 秒)即拋錯,訊息只帶變數名與範圍、不回顯原值', function() {
         //超過 2^31-1 毫秒時 setTimeout 會改為 1 毫秒,安裝將立即被判逾時
         assert.strict.strictEqual(npmInstallTimeoutMs({ W_NPM_INSTALL_TIMEOUT: '2147483' }), 2147483000)
         for (let v of ['0', '-5', 'abc', '20m', 'Infinity', 'NaN', '2147484', '999999999', '0x10', '1e-7']) {
             assert.strict.throws(() => npmInstallTimeoutMs({ W_NPM_INSTALL_TIMEOUT: v }), (err) => {
-                assert.strict.ok(err.message.includes('W_NPM_INSTALL_TIMEOUT 須為正數') && err.message.includes(`「${v}」`), err.message)
+                assert.strict.strictEqual(err.message, '環境變數 W_NPM_INSTALL_TIMEOUT 須為正數(秒,至多 2147483)')
                 return true
             })
         }

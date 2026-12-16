@@ -9,12 +9,30 @@
 //  conf       stdout 為 FAKE_NPM_CONF 所給之 JSON 字串
 //  hang       寫出自身 PID 至 FAKE_NPM_PIDFILE 後永不結束
 //  其他       離開碼 2
+//另扮演 `npm ls <套件> --json`(待更新清單追引入路徑; 模式由 FAKE_NPM_LS_MODE 指定):
+//  hang       寫出自身 PID 至 FAKE_NPM_PIDFILE 後永不結束(驗證逾時與樹狀結束)
+//  tree       stdout 為 FAKE_NPM_LS_OUT 所給之 JSON 字串, 離開碼 0
+//  其他       無輸出, 離開碼 1
 const mode = process.env.FAKE_NPM_MODE || ''
 const secret = process.env.FAKE_NPM_SECRET || 'FAKE-SECRET'
 const out = (s) => process.stdout.write(s)
 
-//只扮演 npm config(取呼叫端專案之倉庫設定); 其他子指令(如 install)一律立即失敗, 使被測碼誤用替身時快速紅燈, 而非卡住並遺留行程
-if (process.argv[2] !== 'config') {
+//只扮演 npm config(取呼叫端專案之倉庫設定)與 npm ls(待更新清單); 其他子指令(如 install)一律立即失敗, 使被測碼誤用替身時快速紅燈, 而非卡住並遺留行程
+if (process.argv[2] === 'ls') {
+    const lsMode = process.env.FAKE_NPM_LS_MODE || ''
+    if (lsMode === 'hang') {
+        const { writeFileSync } = await import('node:fs')
+        if (process.env.FAKE_NPM_PIDFILE) writeFileSync(process.env.FAKE_NPM_PIDFILE, String(process.pid))
+        setInterval(() => {}, 1000)
+    }
+    else if (lsMode === 'tree') {
+        out(process.env.FAKE_NPM_LS_OUT || '{}')
+    }
+    else {
+        process.exit(1)
+    }
+}
+else if (process.argv[2] !== 'config') {
     process.stderr.write(`fakeNpm: only 'config' is simulated, got '${process.argv.slice(2).join(' ')}'\n`)
     process.exit(3)
 }

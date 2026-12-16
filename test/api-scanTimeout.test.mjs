@@ -17,7 +17,7 @@ describe('scan tool timeout', function() {
     this.timeout(40000) //各案時限 5～8 秒; 此上限只防懸置(缺陷版不結束卡住之工具時以此兜底)
 
     let root = path.resolve('./test/_tmp/scanTimeout')
-    let port = 8988
+    let port = 0 //夾具伺服器由作業系統配發埠(listen(0)), before 內取得後才傳給替身行程
     let reg = null
     let hangTool = path.resolve('./test/tools/hangTool.mjs')
     let limitSec = 8
@@ -36,7 +36,8 @@ describe('scan tool timeout', function() {
         fs.rmSync(root, { recursive: true, force: true })
         fs.mkdirSync(target, { recursive: true })
         fs.writeFileSync(cdx, '{}')
-        reg = await hangRegistry(port)
+        reg = await hangRegistry(0)
+        port = reg.port
     })
 
     after(async function() {
@@ -60,7 +61,7 @@ describe('scan tool timeout', function() {
             let ms = Date.now() - t0
             //逾時以錯誤結束, 訊息含工具名、時限、樹狀結束與調整方式(環境變數名)
             assert.strict.ok(err instanceof Error, `${c.label} 應以錯誤結束`)
-            assert.strict.strictEqual(err.message, `${c.label} 逾時(超過 ${limitSec} 秒未完成),已結束 ${c.label} 子行程樹;可設環境變數 ${envName}(秒)調整時限`)
+            assert.strict.strictEqual(err.message, `${c.label} 逾時(超過 ${limitSec} 秒未完成),已結束 ${c.label} 子行程樹(已脫離父子鏈之行程不在內);可設環境變數 ${envName}(秒)調整時限`)
             //不早於時限結束(上限由 mocha 之 timeout 兜底, 只防懸置)
             assert.strict.ok(ms >= limitSec * 1000 - 50, String(ms))
             //前提: 根行程與其孫行程皆已連上無回應之服務(卡住之原因即該服務); 時限內未連上則本案前提不成立

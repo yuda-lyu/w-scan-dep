@@ -14,7 +14,7 @@ import { RAW, makeRelease, putMirror, makeFakePkg, listFiles, serve, mkFetch, mk
 describe(`ensureBins`, function() {
     this.timeout(120000)
 
-    let port = 8981
+    let port = 0 //夾具伺服器由作業系統配發(listen(0)), 與他套件同機並行時不互撞; 實際之埠於 before 內取得
     let TRUNK = '/yuda-lyu/w-scan-dep/master/bin/manifest.json'
     let fdt = path.resolve('./test/_tmp/ensureBins')
     let fdWork = path.join(fdt, 'work')
@@ -81,7 +81,8 @@ describe(`ensureBins`, function() {
         A = makeRelease(fdWork, { 'syft': '9.9.9', 'grype': '8.8.8', 'osv-scanner': '7.7.7', 'ex-sbom': '0.2.0' })
         B = makeRelease(fdWork, { 'syft': '10.0.0', 'grype': '8.9.0', 'osv-scanner': '7.7.7', 'ex-sbom': '0.2.0' })
         let assets = { ...A.files, ...B.files }
-        srv = await serve(port, assets, routes)
+        srv = await serve(0, assets, routes)
+        port = srv.port
         srv.assets = assets
         makeFakePkg(fdPkg, A.manifest)
         ensureBins = (await import(pathToFileURL(path.join(fdPkg, 'src/ensureBins.mjs')).href)).default
@@ -523,6 +524,40 @@ describe(`ensureBins`, function() {
             //呼叫端之 pkgRoot 不被採用: 否則找不到基準清單(離線時只用基準清單)而為 E_MANIFEST
             let { r: err } = await guarded(() => call({ pkgRoot: path.join(fdt, 'no-such-root'), cacheDir: newDir('cache'), fetch: fetchBan, mirror: '', offline: true }))
             assert.strict.equal(err && err.code, 'E_OFFLINE_MISSING', err && err.message)
+        })
+
+        //2026-12-15: 改以 wsemi fsEnsureBins 之 callerOpt 轉傳(固定排除 pkgRoot、floatingManifestUrl、callerOpt、path、fs、crypto、Readable、pipeline、spawn 九鍵)。
+        //改前只丟棄 floatingManifestUrl 與 pkgRoot, 其餘(測試用之注入點 fs、crypto、Readable、pipeline、spawn、path)會被呼叫端之 opt 帶入下游; 現在呼叫端不能經本入口替換下載、解壓與雜湊之實作
+        it(`should neither read nor adopt the injection keys of fsEnsureBins (fs, crypto, Readable, pipeline, spawn, path, callerOpt) from the opt of the caller`, async function() {
+            let cacheDir = newDir('cache')
+            let reads = {}
+            let used = []
+            let hostile = new Proxy(function() {}, {
+                get: (t, k) => {
+                    used.push(String(k))
+                    throw new Error('hostile injection must never be used')
+                },
+                apply: () => {
+                    used.push('apply')
+                    throw new Error('hostile injection must never be used')
+                },
+            })
+            let opt = { cacheDir, fetch, mirror: '', offline: false, names: 'ex-sbom.exe' }
+            for (let k of ['fs', 'crypto', 'Readable', 'pipeline', 'spawn', 'path', 'callerOpt']) {
+                reads[k] = 0
+                Object.defineProperty(opt, k, {
+                    enumerable: true,
+                    get: () => {
+                        reads[k]++
+                        return hostile
+                    },
+                })
+            }
+            let r = await ensureBins(opt)
+            assert.strict.deepStrictEqual(Object.keys(r), ['ex-sbom.exe'])
+            assert.strict.equal(fs.readFileSync(r['ex-sbom.exe']).equals(B.finals['ex-sbom.exe']), true)
+            assert.strict.deepStrictEqual(reads, { fs: 0, crypto: 0, Readable: 0, pipeline: 0, spawn: 0, path: 0, callerOpt: 0 })
+            assert.strict.deepStrictEqual(used, [])
         })
 
         //第909項③: 複製描述子後存取器之 this 變成轉傳用之複本(只含字串鍵之自有屬性), 依 this 取值(此處取 symbol 鍵之屬性與寫回 this)之存取器即改變結果

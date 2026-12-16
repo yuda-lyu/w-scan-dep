@@ -8,7 +8,7 @@ import fs from 'fs'
 import cp from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { pathToFileURL } from 'url'
-import { writeScanOutput, fakeChildOk, fakeToolOk } from './wsdStubs.mjs'
+import { writeScanOutput, fakeChildOk, fakeToolOk, fakeLsChild } from './wsdStubs.mjs'
 
 
 let o = JSON.parse(process.argv[2])
@@ -26,6 +26,10 @@ cp.spawn = (cmd, ...rest) => {
         calls.push('npm-install')
         return fakeChildOk()
     }
+    if (/^npm ls /.test(c)) {
+        calls.push('npm-ls')
+        return fakeLsChild({ status: 0, stdout: '{}', stderr: '' })
+    }
     if (/(syft|grype|osv-scanner)\.exe$/i.test(c)) {
         calls.push('scan-tool')
         writeScanOutput(c, rest[0], spdx)
@@ -33,14 +37,6 @@ cp.spawn = (cmd, ...rest) => {
     }
     calls.push('spawn')
     throw new Error(`intercepted spawn: ${c}`)
-}
-let spawnSyncBak = cp.spawnSync
-cp.spawnSync = (cmd, ...rest) => {
-    if (/^npm ls /.test(String(cmd))) {
-        calls.push('npm-ls')
-        return { status: 0, stdout: '{}', stderr: '' }
-    }
-    return spawnSyncBak(cmd, ...rest) //netstat、netsh等本機查詢
 }
 syncBuiltinESMExports()
 globalThis.fetch = (url) => {

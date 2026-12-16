@@ -26,7 +26,10 @@
 | R-SCAN-RESULT-01 | 掃描工具結果檔讀不到、解析失敗或非該工具之結果即失敗,不以空清單代替;osv-scanner 兩次皆 128 且無輸出檔為唯一合法之無結果(排程第 894 項) | 本檔 |
 | R-UPDATELIST-01 | 追不出引入路徑之套件明列(清單與 `updateList.untraced`),不略過、不稱無需更新;「外部工具失敗而呈現為無事」之站點全集(排程第 894 項續) | 本檔 |
 | R-WSEMI-REUSE-01 | 存在性判定、數字字串、逾時競速、延遲、JSON 讀檔、自有屬性讀取等用 wsemi 既有函數,不自寫;未換者與理由(排程第 894 項) | 本檔 |
-| R-TREEKILL-PATH-01 | 結束子行程樹(`killTree`、`stopChild`)一律以 `System32` 之絕對路徑呼叫 `taskkill.exe`,不經 PATH 以裸名尋找;PATH 前端有同名假檔時仍須結束根行程與 detached 孫行程(2026-12-14) | 本檔 |
+| R-TREEKILL-PATH-01 | 結束子行程樹(`killTree`、`stopChild`)一律經 wsemi `execProcessKillPidSync`(1.9.114 起以 `System32` 之絕對路徑呼叫 `taskkill.exe`),不經 PATH 以裸名尋找;PATH 前端有同名假檔時仍須結束根行程與 detached 孫行程(2026-12-14 立,2026-12-15 sd1221 改經 wsemi) | 本檔 |
+| R-EXTOOL-TIMEOUT-01 | 套件呼叫之每個外部程式皆有單次時限:`npm ls`(`W_NPM_LS_TIMEOUT`,非同步、樹狀結束)、netstat/netsh/tasklist(30 秒)、wsemi 之埠查詢與殺樹(帶 `timeout`)等;站點全集與逾時處置(2026-12-15 sd1221) | 本檔 |
+| R-JSON-MSG-01 | 對外之錯誤不帶原生 `JSON.parse` 之訊息(含內容片段):讀 JSON 檔一律經 wsemi `fsReadJson`,解析失敗用固定詞彙,`ENOENT` 回 `null`、其餘帶錯誤碼(2026-12-15 sd1221) | 本檔 |
+| R-GENBIN-NET-01 | `toolg/genBinManifest.mjs` 取版本資訊與校驗檔之連線失敗以 wsemi `pmRetry` 重試至多 3 次(HTTP 錯誤不重試)、訊息帶 `cause.code`、解壓外部程式非同步且有時限(2026-12-15 sd1221) | 本檔 |
 | 改動範圍 → 瀏覽器／連網測試檔 | 改哪些檔時須跑哪些瀏覽器與連外測試,離線輪次之作法 | 本檔末 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
@@ -44,7 +47,7 @@
 5. **工具取得先於 `npm install`**:取不到(離線無快取、校驗不符)即中止,不待安裝數分鐘後才失敗(`src/WScanDep.mjs` 之 `await ensureBins(…)`;其前只有 `W_NPM_INSTALL_TIMEOUT` 與三個掃描工具時限環境變數之格式驗證,見 R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01).
 6. **快取位置不可在 `fdOut` 之 `test`/`pics`/`exsbom-work` 內**(`assertToolsOutside`,`src/layout.mjs:18`;位於其內之判定見 R-PATHIN-01):`test` 為 syft 掃描目標,工具放其內會被編入 SBOM;`pics`、`exsbom-work` 每次清除.
 7. **`opt.fdTools` 已移除**(原則 14 不留相容層;dspec V6):掃描工具之位置只由環境變數 `W_BIN_CACHE`(或 `WScanDep.ensureBins({ cacheDir })`)指定;`WScanDep` 之第三參數 `opt` 給了 `fdTools`(非 `undefined`／`null`,取值拋錯亦同)即 reject `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`,先於任何下載與寫入.2026-12-02 起經 wsemi `getOptReader` 讀(只讀自有屬性、一次;`opt` 為非一般物件時其鍵一概不讀、不拒),見 R-OPT-READER-01 規則 4.〔變更紀錄〕2026-12-02 排程第 795 項首輪曾改為「不讀取、與未宣告之鍵同樣忽略」,主控裁定(sd795b)該任務書與 V6 不符,恢復.(2026-11-06 起第三參數為報告用語之選項 `systemName`、`packageNotes`、`debug`、`funLog`,見 R-REPORT-TEXT-01.)
-8. **`floatingManifestUrl` 不轉傳**(清單信任錨為 GitHub 主幹,M5):`src/ensureBins.mjs` 依名稱排除(`NOT_FORWARDED`),不轉傳亦不讀其值(存取器不呼叫);`pkgRoot` 同(固定為本套件根).
+8. **`floatingManifestUrl` 不轉傳**(清單信任錨為 GitHub 主幹,M5):`src/ensureBins.mjs` 以 `fsEnsureBins('bin/manifest.json', { pkgRoot: ROOT, callerOpt: opt })` 一行呼叫(wsemi 1.9.114 起之 `callerOpt`;2026-12-15 sd1221 取代自寫之 `errOpt`、`forwardOpt`、`NOT_FORWARDED` 約 40 行),`floatingManifestUrl` 與 `pkgRoot` 由 wsemi 排除:不轉傳亦不讀其值(存取器不呼叫);`pkgRoot` 固定為本套件根.另收嚴一項:wsemi 注入用之鍵(`fs`、`crypto`、`Readable`、`pipeline`、`spawn`、`path`)與 `callerOpt` 亦不讀、不採用(原只排除 `pkgRoot`、`floatingManifestUrl`),呼叫端不能經 `WScanDep.ensureBins` 替換注入點(測試:`test/api-ensureBins.test.mjs`「should neither read nor adopt the injection keys of fsEnsureBins …」,存取器讀取計數＋敵意 Proxy,修前紅/修後綠).`opt` 無效時之 `E_ARG`、`step`、訊息與「存取器只讀一次、`this` 為呼叫端之 `opt`」不變.
 9. rollup UMD 之 external/globals 含 `url`、`crypto`、`stream`、`stream/promises`、`os`(及 wsemi 所用之 `fs`、`path`、`child_process`),`toolg/gDistRollup.mjs`.
 10. **測試取得外部執行檔:集中取得、時限對齊下載預算、跨程序只下載一次**(排程第 632 項,A 類第二批,2026-11-25;規格 §6 E5、§8 T9 使用端條):`mocha --parallel` 之各 worker 為不同行程,需要真執行檔之測試(約 170 MB)首次各自下載會重複且互搶(修前實測:`WScanDep.test.mjs` 與 `api-scanScope.test.mjs` 同時啟動、空快取,syft 下載 2 次/2 行程,而 16 案全綠——全綠不證明只下載一次).
     ① `package.json` 宣告 `wsemi` `^1.9.76` 以上(1.9.75 起 `fsEnsureBins` 跨程序鎖:同一快取只下載一次,他方等候後讀快取;進度事件 `wait`,觀察事件〔`onTrace`〕`lock-wait`、`lock-takeover`;1.9.76 起另有 `fsEnsureBinsBudget`,見 ③).本套件測試與 `src` 皆自 `wsemi/src/fsEnsureBins.mjs`(原始碼)取得,**不經 `dist`**(`dist` 之 UMD 內嵌其建置時之 wsemi,使用端升 wsemi 對其無效,`npm ls` 顯示 deduped 亦會誤導).
@@ -60,7 +63,7 @@
 | Grep `releases/latest\|api\.github\.com` 於 `src/` | 無 | 已套(改造前 `src/download.mjs:20` 為 `releases/latest`,已刪) |
 | Grep `\bfetch\(` 於 `src/` | 僅 `src/exsbom.mjs`(`probeTitle` 對 127.0.0.1/[::1] 探測 ex-sbom 就緒,非下載) | 已套/刻意不套(本機探測) |
 | Grep `postinstall` 於 `package.json`、`scripts/` | 無 | 已套 |
-| Grep `spawn(\|spawnSync(` 於 `src/` | proc.mjs(`runTool`:syft/grype/osv 之 `spawn`,路徑來自 `tools[…].exePath`,由 scan.mjs 呼叫;`killTree`:逾時之 taskkill;2026-10-30 起 scan.mjs 不再直接 `spawnSync`)、exsbom.mjs(ex-sbom,路徑來自 `tools['ex-sbom'].exePath`)、install.mjs(npm install 之 `spawn`;2026-10-29 自 WScanDep.mjs 移入)、updatelist.mjs(npm ls)、exsbom.mjs 之系統指令(netstat、netsh、tasklist、taskkill) | 已套(執行檔路徑皆源自 `ensureBins`) |
+| Grep `spawn(\|spawnSync(` 於 `src/` | proc.mjs(`runTool`:syft/grype/osv 之 `spawn`,路徑來自 `tools[…].exePath`,由 scan.mjs 呼叫;`killTree`:逾時之殺樹,2026-12-15 起經 wsemi `execProcessKillPidSync`,proc.mjs 已無自有之 `spawnSync`;2026-10-30 起 scan.mjs 不再直接 `spawnSync`)、exsbom.mjs(ex-sbom,路徑來自 `tools['ex-sbom'].exePath`)、install.mjs(npm install 之 `spawn`;2026-10-29 自 WScanDep.mjs 移入)、updatelist.mjs(2026-12-15 起 npm ls 經 `runTool`,非 `spawnSync`)、exsbom.mjs 之系統指令(netstat、netsh、tasklist 之 `spawnSync`,各帶 30 秒時限;殺樹經 wsemi) | 已套(執行檔路徑皆源自 `ensureBins`) |
 | 主控工具 `scan-bins.mjs` 之 `--only w-scan-dep`(盤點外部執行檔之取得是否走 `fsEnsureBins`) | `OK w-scan-dep: 有清單;用 fsEnsureBins` | 已套 |
 | Grep `from\s+['"](\.\./)+src/ensureBins\.mjs['"]` 於 `test/`(含 `test/tools/`) | 僅 `test/tools/binsAcquire.mjs`(規則 10 ②) | 已套(`unit-binsAcquire` 接線案以檔案系統掃描,非手列) |
 | 清空 `bin-cache/` 後 `WSD_TEST_BINS_TRACE=<檔> npm test`,再 `node test/tools/binsTrace.mjs <檔>` | 各工具 `download` 恰 1 次、離開碼 0(規則 10 ⑤) | 已套(2026-11-25 驗收,數字見報告) |
@@ -191,14 +194,14 @@
 
 ### 規則
 
-1. 「誰在監聽某埠」之判斷(就緒、截圖完成時之重驗、關閉後之釋放確認)一律經 `src/exsbom.mjs` 之 `portListeners(port, opt)`／`ownsPort(port, pid, opt)` → wsemi `execProcessPortPidsSync(port, { useBoth: true })`;**不自行解析 netstat**。Windows 下 wsemi 先 netstat、查無或失敗再以 `Get-NetTCPConnection -LocalPort` 確認,`useBoth` 兩者皆查取聯集(netstat 有列出時預設不再查 PowerShell,會漏掉同埠並存之 127.0.0.1 服務);`useBoth` 不可被呼叫端之 `opt` 覆寫(`...opt` 在其前)。
-2. **查詢失敗即拋錯**(`查詢埠 N 之監聽者失敗:<wsemi 之原因>`,原因取自 `opt.onTrace` 之 `settle.msg`);空陣列才是「已確認無人」,不可以失敗代替。`launchOnce` 之 catch 先結束本次子程序再拋出(不留下占埠之子程序);`captureExSbom` 回傳前重驗之失敗經既有 catch 只作廢截圖(R-EXSBOM-FAIL-01 規則 1);`finally` 之釋放確認失敗時不宣稱「埠已釋放」(只影響 log 訊息)。**2026-12-02(sd777)補:就緒判定(`launchOnce`)與回傳前重驗(`captureExSbom`)兩站點經 `ownsPortRetry` 有界重試**(最多 3 輪、輪間隔 1 秒;暫時性失敗如高負載下 PowerShell 5.1 啟動逾時不使整個流程作廢),各輪皆失敗才拋錯,訊息為最後一輪之原因加「(共查詢 3 次皆失敗)」;已確認之結果(含「另有他服務在監聽」)不是失敗,不重試;**重試用盡不得以 netstat 之部分結果代替**(fail-closed)。
+1. 「誰在監聽某埠」之判斷(就緒、截圖完成時之重驗、關閉後之釋放確認)一律經 `src/exsbom.mjs` 之 `portListeners(port, opt)`／`ownsPort(port, pid, opt)` → wsemi `execProcessPortPidsSync(port, { useBoth: true, returnDetail: true })`;**不自行解析 netstat**。Windows 下 wsemi 先 netstat、查無或失敗再以 `Get-NetTCPConnection -LocalPort` 確認,`useBoth` 兩者皆查取聯集(netstat 有列出時預設不再查 PowerShell,會漏掉同埠並存之 127.0.0.1 服務);`useBoth` 與 `returnDetail` 皆不可被呼叫端之 `opt` 覆寫(`...opt` 在其前;2026-12-15 sd1221 起 `returnDetail: true` 取明細 `{ ok, pids, msg, … }`,取代原以 `onTrace` 之 settle 事件收失敗訊息)。
+2. **查詢失敗即拋錯**(`查詢埠 N 之監聽者失敗:<wsemi 之原因>`,原因取自明細之 `msg`;明細為 `null` 僅埠號不合法〔無從查詢,無明細可取〕,其訊息才取自 `onTrace` 之 settle 事件,同樣拋錯);空陣列才是「已確認無人」,不可以失敗代替。`launchOnce` 之 catch 先結束本次子程序再拋出(不留下占埠之子程序);`captureExSbom` 回傳前重驗之失敗經既有 catch 只作廢截圖(R-EXSBOM-FAIL-01 規則 1);`finally` 之釋放確認失敗時不宣稱「埠已釋放」(只影響 log 訊息)。**2026-12-02(sd777)補:就緒判定(`launchOnce`)與回傳前重驗(`captureExSbom`)兩站點經 `ownsPortRetry` 有界重試**(最多 3 輪、輪間隔 1 秒;暫時性失敗如高負載下 PowerShell 5.1 啟動逾時不使整個流程作廢),各輪皆失敗才拋錯,訊息為最後一輪之原因加「(共查詢 3 次皆失敗)」;已確認之結果(含「另有他服務在監聽」)不是失敗,不重試;**重試用盡不得以 netstat 之部分結果代替**(fail-closed)。**2026-12-15(sd1221):`ownsPortRetry` 改以 wsemi `pmRetry({ maxAttempts: tries, delayMs: retryMs })` 實作**,與原手寫逐項比對皆同——次數(`maxAttempts` 即總查詢數)、固定輪間隔、最後一輪後不再等待、同步拋錯(`ownsPort` 為同步函數)視為該輪失敗、用盡後拋最後一輪之原錯誤並加「(共查詢 N 次皆失敗)」;唯一差異:`tries`(非正整數)或 `retryMs`(非 0～2147483647 之數)給無效值時依 `pmRetry` 視為未給(3 輪、輪間隔 1000×n 毫秒遞增上限 15000),原為 `TypeError` 或改為 10 毫秒之不確定行為(`tries`、`retryMs` 僅內部與測試用,不屬公開選項)。
 3. PID 為數字(`Set<number>`);身分確認成立條件為集合**恰為** `{本次子程序之 PID}`。
 4. `opt` 僅供測試注入 `{ exec, platform, timeout }`(`exec` 為 spawnSync 形 `(prog, args, { src, timeout, maxBuffer }) => { status, stdout, error }`,以 `src`〔`netstat`、`powershell`、`lsof`〕分派固定輸出;範例 `test/tools/portExecKit.mjs`);`ownsPortRetry` 另收 `{ tries, retryMs }`(預設 3、1000)。
 5. 同步呼叫(wsemi 之同步版,阻塞事件迴圈);本 OS 上新起之監聽與無人之埠每次約 0.8～1 秒(`Get-NetTCPConnection` 之 PowerShell 5.1 冷啟動)。ex-sbom 為獨立行程,不受阻塞影響;每次擷取之呼叫數為就緒時 1 輪(就緒輪詢中每輪標題探測成功後各 1 輪)＋回傳前重驗 1 輪;**結束後之釋放確認不再起 PowerShell**(2026-12-02 起改 `listeningPorts()` 之 netstat,只影響 log 訊息,見規則 8)。**每個子指令(netstat、powershell)之逾時預設 20 秒**(`QUERY_TIMEOUT_MS`;wsemi 預設 10 秒,2026-11-30 全庫連動之跟跑中 PowerShell 逾時),每輪最壞約 2×20 秒、3 輪最壞約 2 分鐘(皆同步阻塞)。
-6. **選埠用之全表快照 `listeningPorts()`／`parseNetstat` 仍為 netstat**:wsemi 只提供單一埠之查詢、無全表,逐埠查詢每次約 1 秒、不適用於掃描整個埠區間(18080～18180)。其漏列只會使選埠多選到實際被占用之埠,而 ex-sbom 於被占用之埠 bind 失敗即結束(「子程序於就緒前結束」)或身分確認不符,皆換埠重試(`MAX_ATTEMPTS` 5 次、`tried` 不重試同埠)。`parseNetstat` 只以外部位址 `0.0.0.0:0`／`[::]:0` 判定監聽,**不看狀態欄**(2026-10-30 移除 `LISTENING` 之或條件:對外連線反列 LISTENING 不再被當成監聽;方向安全——只會少迴避不存在之占用)。
+6. **選埠用之全表快照 `listeningPorts()`／`parseNetstat` 仍為 netstat**:wsemi 只提供單一埠之查詢、無全表,逐埠查詢每次約 1 秒、不適用於掃描整個埠區間(18080～18180)。其漏列只會使選埠多選到實際被占用之埠,而 ex-sbom 於被占用之埠 bind 失敗即結束(「子程序於就緒前結束」)或身分確認不符,皆換埠重試(`MAX_ATTEMPTS` 5 次、`tried` 不重試同埠)。`parseNetstat` 只以外部位址 `0.0.0.0:0`／`[::]:0` 判定監聽,**不看狀態欄**(2026-10-30 移除 `LISTENING` 之或條件:對外連線反列 LISTENING 不再被當成監聽;方向安全——只會少迴避不存在之占用)。**系統指令之單次時限**(2026-12-15 sd1221,R-EXTOOL-TIMEOUT-01):`listeningPorts()`(netstat)、`excludedPorts()`(netsh,ipv4 與 ipv6 各一次)、`processNames()`(tasklist)之 `spawnSync` 皆帶 `timeout: SYS_TOOL_MS`(30 秒;原無時限,指令不返回即永遠阻塞事件迴圈);逾時之處置各依站點:netstat 拋 `netstat 執行失敗:…`(fail-closed,查不到不可當成沒人占用)、netsh 略過該族、tasklist 回空表(只影響「被誰占用」之提示;逾時、離開碼非 0、帶 `error` 皆然,逾時前寫出之部分輸出不採用,2026-12-16 sd1221b)。
 7. **為何身分確認仍須 PowerShell、不以 netstat 為主**(2026-12-02 sd777,維持規則 1):本 OS 之 TCP 表錯誤使 netstat 逐 socket 持續漏列新起之監聽;netstat 只列出本次子程序,不能排除同埠並存之他服務(只綁 127.0.0.1 者,連線優先連到它)也被列出。故 netstat 之結果只是部分,須與 PowerShell(作業系統 API)取聯集。**得不到結果之情形**:netstat/PowerShell 無法執行、逾時、離開碼非 0、輸出無法解析、埠號不合法;**處置**:fail-closed(不回傳 ok、不以空集合或部分結果代替)——暫時性者經規則 2 之重試,用盡即拋錯。
-8. **失敗路徑收尾**(2026-12-02 sd777):起了 ex-sbom 子程序之後任一步拋錯,必結束本次子程序及其子孫:`launchOnce` 之 catch 與 `captureExSbom` 之 `finally` 皆經 `stopChild`;`stopChild` 先以 `taskkill /F /T /PID`(`windowsHide: true`、`timeout` 15 秒)樹狀結束(本次子程序之 handle 仍開著,PID 不會被重用),仍未結束才 `child.kill()`;`child.kill()` 只終止該行程,其再起之子孫(如 `detached` 者)不被波及。`finally` 之釋放確認改 `listeningPorts()`(netstat,不起 PowerShell;子程序已結束時其 socket 由作業系統關閉,netstat 漏列只使訊息偏樂觀),未結束者一律寫「可能未完全關閉」。
+8. **失敗路徑收尾**(2026-12-02 sd777):起了 ex-sbom 子程序之後任一步拋錯,必結束本次子程序及其子孫:`launchOnce` 之 catch 與 `captureExSbom` 之 `finally` 皆經 `stopChild`;`stopChild` 先以 wsemi `execProcessKillPidSync(child.pid, { timeout: 15000 })`(Windows 為 `System32` 絕對路徑之 `taskkill /F /T /PID`,隱藏視窗;2026-12-15 sd1221 起,原自寫 `spawnSync(taskkill)`)樹狀結束(本次子程序之 handle 仍開著,PID 不會被重用),其結果不採信(不論成敗,其後一律以 `waitExit` 觀察是否真的結束),仍未結束才 `child.kill()`;`child.kill()` 只終止該行程,其再起之子孫(如 `detached` 者)不被波及。`finally` 之釋放確認改 `listeningPorts()`(netstat,不起 PowerShell;子程序已結束時其 socket 由作業系統關閉,netstat 漏列只使訊息偏樂觀),未結束者一律寫「可能未完全關閉」。
 
 ### 盤點指令與站點全集
 
@@ -207,7 +210,7 @@
 | Grep `netstat` 於 `src/` | 只有 `src/exsbom.mjs` 之 `parseNetstat`、`listeningPorts`(選埠全表快照)與註解 | 已套(身分確認不再經 netstat 解析) |
 | Grep `listeningPorts\(` 於 `src/` | 定義與 `startExSbom` 之 `opt.snapshot \|\| listeningPorts`(選埠)一處 | 已套(`ownsPort` 與 `finally` 之釋放確認已改 `portListeners`) |
 | Grep `ownsPortRetry\(\|ownsPort\(\|portListeners\(` 於 `src/` | 定義(`portListeners`、`ownsPort`、`ownsPortRetry`)、`launchOnce` 就緒(`ownsPortRetry`)、`captureExSbom` 回傳前重驗(`ownsPortRetry`);**`finally` 不再呼叫**(2026-12-02 起改 `listeningPorts()`) | 已套(2 處站點皆 useBoth、有界重試、失敗語意如規則 2) |
-| Grep `taskkill` 於 `src/exsbom.mjs` | `stopChild` 一處,參數含 `/F`、`/T`、`windowsHide: true`、`timeout` | 已套(規則 8) |
+| Grep `execProcessKillPidSync\|taskkill` 於 `src/exsbom.mjs` | `stopChild` 一處 `execProcessKillPidSync(child.pid, { timeout: 15000 })`;無自寫之 `taskkill`(2026-12-15 起;R-TREEKILL-PATH-01) | 已套(規則 8) |
 | Grep `LISTENING` 於 `src/` | 只有註解 | 已套(不看狀態欄) |
 
 ### 對應測試
@@ -220,6 +223,8 @@
 | 經真 ex-sbom 之整合案(run01、run02 之 8 案) | `test/WScanDep.test.mjs`〈captureExSbom〉、`test/api-wsdEntry.test.mjs` 之崩潰案 | 全套 `npm test` |
 | 有界重試與預設逾時(規則 2、5;sd777) | `test/unit-exsbom.test.mjs`〈ownsPortRetry〉與「傳給子指令之逾時預設 20000 毫秒」 | 第 1 次逾時第 2 次成功、第 1 次成功不重試、他服務在監聽不重試、netstat 查到恰為本次而 PowerShell 一律逾時 → 重試 3 輪後拋錯(不回傳 ok)、`tries` 可調、輪間等待(`node:test` 之 `mock.timers` 假時鐘:差 1 毫秒未到期不進下一輪);替身 `seqExec`(`test/tools/portExecKit.mjs`) |
 | 暫時性逾時不作廢、持續逾時 fail-closed 且已收尾(規則 2、7、8;sd777) | `test/WScanDep.test.mjs`〈captureExSbom〉2 案、`test/api-exsbomPort.test.mjs` 之「就緒時之身分確認遇 PowerShell 暫時逾時」 | 以 `test/tools/psFault.mjs` 於真實 `child_process.spawnSync` 接縫、依 PowerShell 腳本內之埠鍵注入 ETIMEDOUT(不靠負載):前 2 次逾時 → 重試後完成且結果正確;一律逾時 → 重試 3 次後 fail-closed 拋錯,allSettled 一返回即無殘留 ex-sbom PID、同時執行之另一個照常完成;釋放確認不再起 PowerShell(該埠被注入之查詢次數恰 3) |
+| 明細取代 settle 事件、`useBoth`／`returnDetail` 不被覆蓋、`ownsPortRetry` 改 `pmRetry`(規則 1、2、4;sd1221) | `test/unit-exsbom.test.mjs`〈portListeners 與 ownsPort〉〈ownsPortRetry〉 | 失敗訊息取自明細 `msg`、埠號不合法(明細 `null`)仍拋錯含原因、呼叫端 `opt` 帶 `useBoth: false`／`returnDetail: false` 仍取聯集與明細、`tries` 2／5 之輪數與訊息「共查詢 N 次皆失敗」、無效 `tries`(0、負數、小數、非數字、`null`、`NaN`)改用 3 輪且不拋 `TypeError`、同步拋錯之 `exec` 視為該輪失敗 |
+| 系統指令單次時限(規則 6;sd1221) | `test/unit-sysToolTimeout.test.mjs` | 攔截 `cp.spawnSync` 回 `ETIMEDOUT`:netstat 拋錯且帶 `timeout: 30000`、netsh 回空且 ipv4/ipv6 各一次各帶 `timeout: 30000`、tasklist 帶 `timeout: 30000` 且經 `startExSbom` 之「無可用之埠」訊息只列 PID;sd1221b:逾時帶部分輸出、離開碼 1 帶輸出、`error`(`ENOBUFS`)帶輸出三案皆只列 PID,正對照(成功)列出映像名稱與 ex-sbom 提示 |
 | 樹狀收尾(規則 8;sd777) | `test/api-exsbomPort.test.mjs`「就緒後拋錯 → 本次子程序及其再起之孫行程皆已結束」 | `test/tools/fakeExSbom.mjs` 以 `FAKE_EXSBOM_GRANDCHILD` 另起 `detached` 孫行程(非 detached 者會隨 node 父行程之 job object 一併結束,測不出差異) |
 
 ### 已知缺口
@@ -236,7 +241,7 @@
 
 ### 規則
 
-1. `npm install`(指令為 `npm install --omit=dev --no-audit --no-fund`,2026-10-30 起只裝正式相依樹,見 R-SCAN-SCOPE-01)只經 `src/install.mjs` 之 `npmInstall`(非同步 `spawn`,`shell:true`,`windowsHide`);逾時以 `taskkill /F /T /PID <cmd.exe>` 結束**整個子行程樹**(只結束 cmd.exe 時 npm 之 node 續跑),回驗子行程已結束後拋 `npm install 逾時(超過 … 未完成),已結束安裝子行程樹;可設環境變數 W_NPM_INSTALL_TIMEOUT(秒)調整時限`.等待、樹狀結束、環境變數解析之共用實作在 `src/proc.mjs`(`waitChild`、`killTree`、`timeoutMsFromEnv`;2026-10-30 自 install.mjs 抽出,與 R-SCAN-TIMEOUT-01 共用).
+1. `npm install`(指令為 `npm install --omit=dev --no-audit --no-fund`,2026-10-30 起只裝正式相依樹,見 R-SCAN-SCOPE-01)只經 `src/install.mjs` 之 `npmInstall`(非同步 `spawn`,`shell:true`,`windowsHide`);逾時以 `taskkill /F /T /PID <cmd.exe>` 結束**整個子行程樹**(只結束 cmd.exe 時 npm 之 node 續跑),回驗子行程已結束後拋 `npm install 逾時(超過 … 未完成),已結束安裝子行程樹(已脫離父子鏈之行程不在內);可設環境變數 W_NPM_INSTALL_TIMEOUT(秒)調整時限`(範圍與呼叫端可結束見 R-EXTOOL-TIMEOUT-01 規則 4、5).等待、樹狀結束、環境變數解析之共用實作在 `src/proc.mjs`(`waitChild`、`killTree`、`timeoutMsFromEnv`;2026-10-30 自 install.mjs 抽出,與 R-SCAN-TIMEOUT-01 共用).
 2. 時限只由環境變數 `W_NPM_INSTALL_TIMEOUT`(秒,正數,至多 2147483——超過 2^31-1 毫秒時 `setTimeout` 會改為 1 毫秒)調整;`WScanDep` 之 `opt` 不含時限選項(只有報告用語,R-REPORT-TEXT-01).預設 1200 秒(實測 2000 套件約 4 分鐘,取約 5 倍).值不合法時於任何下載與寫入前拋錯(`src/WScanDep.mjs` 開頭之 `npmInstallTimeoutMs()`),不靜默改用預設.逾時後等子行程結束之計時器於結束時清除(不拖住呼叫端結束);taskkill 失敗時至少結束 cmd.exe,訊息寫「未確認成功」.
 3. 非 0 結束之訊息維持 `npm install 失敗(exit N)`.
 
@@ -245,16 +250,16 @@
 | 盤點指令(可重跑) | 預期 | 判準 |
 | --- | --- | --- |
 | Grep `npm install` 於 `src/`(程式碼) | 只有 `src/install.mjs` 之 `npmInstall` | 已套 |
-| 同類(連網之外部指令無時限):Grep `spawnSync\(` 於 `src/scan.mjs`、`src/updatelist.mjs` | `scan.mjs` 無 `spawnSync`;syft、grype(可能更新漏洞資料庫)、osv-scanner(查 osv.dev)已改經 `runTool` 加時限(2026-10-30 run02,見 R-SCAN-TIMEOUT-01) | **已套**(三工具);`updatelist.mjs` 之 npm ls(`spawnSync`)**刻意不套**:只讀本機 node_modules、不連網 |
+| 同類(連網之外部指令無時限):Grep `spawnSync\(` 於 `src/scan.mjs`、`src/updatelist.mjs` | `scan.mjs` 無 `spawnSync`;syft、grype(可能更新漏洞資料庫)、osv-scanner(查 osv.dev)已改經 `runTool` 加時限(2026-10-30 run02,見 R-SCAN-TIMEOUT-01) | **已套**(三工具);`updatelist.mjs` 之 npm ls 原為 `spawnSync` 而刻意不套(只讀本機 node_modules、不連網),**2026-12-15 sd1221 改為已套**:實測 `ex-sbom.exe --version` 類本機指令亦曾不返回,「本機唯讀」不保證返回,改經 `runTool` 加時限(見 R-EXTOOL-TIMEOUT-01) |
 
 ### 對應測試
 
 | 項目 | 測試檔 | 說明 |
 | --- | --- | --- |
-| 逾時與樹狀結束 | `test/api-npmInstall.test.mjs` | 真實 npm 對 `test/tools/hangRegistry.mjs`(接受連線永不回應,埠 8985);時限 15 秒;斷言訊息、不早於時限、registry 確有連線、其後所有連線皆被關閉(npm 行程已結束) |
+| 逾時與樹狀結束 | `test/api-npmInstall.test.mjs` | 真實 npm 對 `test/tools/hangRegistry.mjs`(接受連線永不回應,埠由作業系統配發〔2026-12-15 sd1221 起,原固定 8985〕);時限 15 秒;斷言訊息、不早於時限、registry 確有連線、其後所有連線皆被關閉(npm 行程已結束) |
 | 正常完成與非 0 結束 | 同上 | 無相依之安裝於時限內完成;壞 package.json 為 `npm install 失敗(exit N)` |
 | 環境變數之解析 | `test/unit-npmInstallTimeout.test.mjs` | 預設、正數秒、非正數拋錯 |
-| WScanDep 之串接 | `test/api-wsdEntry.test.mjs`「should stop npm install with a timeout error from W_NPM_INSTALL_TIMEOUT…」「should reject a W_NPM_INSTALL_TIMEOUT that is not a positive number…」 | 時限 5 秒之真實 npm 對無回應 registry(埠 8987)→ 逾時、未進入掃描;格式錯誤 → 未取工具、未建 fdOut |
+| WScanDep 之串接 | `test/api-wsdEntry.test.mjs`「should stop npm install with a timeout error from W_NPM_INSTALL_TIMEOUT…」「should reject a W_NPM_INSTALL_TIMEOUT that is not a positive number…」 | 時限 5 秒之真實 npm 對無回應 registry(埠由作業系統配發,原固定 8987)→ 逾時、未進入掃描;格式錯誤 → 未取工具、未建 fdOut |
 
 ## R-SCAN-TIMEOUT-01 syft、grype、osv-scanner 之單次時限
 
@@ -273,7 +278,7 @@
    | osv-scanner(單次;markdown/json 各 3 次) | 2.6~3.5 秒(機器忙碌時 2.6、3.2 秒) | 600 秒 | 171 |
 
    預設皆明顯大於實測最大值(`test/unit-scanTimeout.test.mjs` 斷言 ≥ 5 倍).**syft 最初訂 600 秒,被同日機器忙碌時之實測 519 秒推翻(僅差 15%),改 3600 秒**;時限只為擋「卡住」,取寬的代價僅是真卡住時多等.grype:冷啟動下載資料庫之時間隨網路速度成比例,取 20 倍;osv-scanner 實測極短,取 10 分鐘以免因 osv.dev 偶發慢而誤判.機器忙碌時 syft 之耗時可差 80 倍以上(6 秒 → 519 秒),預設不可貼近任何一次實測.
-4. 逾時以 `taskkill /F /T /PID <工具>`(本身亦有 15 秒上限)結束**整個子行程樹**;時限邊界上工具剛好自行結束(taskkill 回 128 找不到行程)視為正常結束、不報逾時.回驗已結束後拋 `<工具> 逾時(超過 … 未完成),已結束 <工具> 子行程樹;可設環境變數 <變數名>(秒)調整時限`(taskkill 失敗時訊息寫「未確認成功」並至少結束該行程).逾時使 `WScanDep` 整個 reject(與工具失敗〔非 0 離開碼〕同:不寫出 `result.*`);其後之工具不啟動.
+4. 逾時以 `taskkill /F /T /PID <工具>`(經 wsemi `execProcessKillPidSync(pid, { timeout: 15000, returnDetail: true })`,本身亦有 15 秒上限;2026-12-15 sd1221 起,原自寫)結束**整個子行程樹**;時限邊界上工具剛好自行結束(taskkill 回 128 找不到行程,即明細之 `notFound`)視為正常結束、不報逾時.回驗已結束後拋 `<工具> 逾時(超過 … 未完成),已結束 <工具> 子行程樹(已脫離父子鏈之行程不在內);可設環境變數 <變數名>(秒)調整時限`(taskkill 失敗時訊息寫「未確認成功」並至少結束該行程;拋錯前放開子行程之輸出管道,見 R-EXTOOL-TIMEOUT-01 規則 4).逾時使 `WScanDep` 整個 reject(與工具失敗〔非 0 離開碼〕同:不寫出 `result.*`);其後之工具不啟動.
 5. 非 0 離開碼仍由呼叫端判斷(`syft 失敗 (code N)`、`grype 失敗 (code N)`、`osv-scanner` 之 0/1/128 為正常),訊息不變;離開碼正常而結果檔讀不到或解析失敗之處置見 R-SCAN-RESULT-01.
 
 ### 盤點指令與站點全集
@@ -283,17 +288,17 @@
 | Grep `spawnSync\(` 於 `src/scan.mjs` | 無 | 已套 |
 | Grep `runTool\(` 於 `src/` | 定義在 `src/proc.mjs`;呼叫只有 `src/scan.mjs` 之 `run`(syft 一處、grype 一處、osv-scanner 兩處〔markdown、json〕,皆經 `run`) | 已套(4 次呼叫皆有時限) |
 | Grep `W_SYFT_TIMEOUT\|W_GRYPE_TIMEOUT\|W_OSV_SCANNER_TIMEOUT` 於 `src/`、`README.md` | `src/scan.mjs` 之 `SCAN_TIMEOUTS`;`src/WScanDep.mjs` 註解與 JSDoc;README 引用區塊〈掃描工具時限〉(在〈外部執行檔〉節之前)與〈Breaking changes〉 | 已套 |
-| 同類(其餘外部指令無時限):Grep `spawnSync\(` 於 `src/` | `updatelist.mjs` 之 `npm ls`(本機唯讀);`exsbom.mjs` 之 netstat/netsh/tasklist/taskkill(本機系統指令,瞬間完成) | **刻意不套**(不連網、不依外部服務回應) |
+| 同類(其餘外部指令無時限):Grep `spawnSync\(` 於 `src/` | 2026-12-15 sd1221 前:`updatelist.mjs` 之 `npm ls`、`exsbom.mjs` 之 netstat/netsh/tasklist/taskkill 皆無時限(原判「本機指令瞬間完成」而刻意不套);現:`npm ls` 改經 `runTool`、netstat/netsh/tasklist 各帶 30 秒、殺樹經 wsemi(帶 `timeout`) | **已套**(全集與處置見 R-EXTOOL-TIMEOUT-01) |
 
 ### 對應測試
 
 | 項目 | 測試檔 | 說明 |
 | --- | --- | --- |
-| 逾時與樹狀結束(syft、grype 各一;osv-scanner 見下列 WScanDep 層) | `test/api-scanTimeout.test.mjs` | 替身 `test/tools/hangTool.mjs`(以 `node.exe` 加 `NODE_OPTIONS=--import` 扮演,連上 `hangRegistry`〔埠 8988〕後永遠等待,另啟 detached 孫行程亦連線);時限 8 秒(須長於兩個 node 啟動並連線);斷言訊息全文、不早於時限、根與孫行程皆曾連線、其後連線全數關閉.osv-scanner 之第一個參數 `-L` 使 node.exe 於載入 preload 前即以離開碼 9 結束,替身無法接住,故不在本檔 |
+| 逾時與樹狀結束(syft、grype 各一;osv-scanner 見下列 WScanDep 層) | `test/api-scanTimeout.test.mjs` | 替身 `test/tools/hangTool.mjs`(以 `node.exe` 加 `NODE_OPTIONS=--import` 扮演,連上 `hangRegistry`〔埠由作業系統配發,原固定 8988〕後永遠等待,另啟 detached 孫行程亦連線);時限 8 秒(須長於兩個 node 啟動並連線);斷言訊息全文、不早於時限、根與孫行程皆曾連線、其後連線全數關閉.osv-scanner 之第一個參數 `-L` 使 node.exe 於載入 preload 前即以離開碼 9 結束,替身無法接住,故不在本檔 |
 | 各工具各用自己的環境變數 | 同上 | `W_SYFT_TIMEOUT` 不合法不影響 grype;`runScan` 以傳入之 `timeouts` 為準且 syft 逾時即中止、不啟動後續工具 |
 | 預設與環境變數解析 | `test/unit-scanTimeout.test.mjs`、`test/unit-proc.test.mjs`(`timeoutMsFromEnv`、`fmtMs`、`within`) | 預設 3600/1800/600 秒且 ≥ 實測最大值 5 倍;環境變數名;非正數、非十進位數字(`0x10`)、不足 1 毫秒(`1e-7`)、超過 2147483 秒拋錯;`+5`、前後空白接受(wsemi `isenum`);`within` 之毫秒可為小數 |
 | `runTool` 基本行為 | `test/unit-proc.test.mjs`〈runTool〉、〈waitChild, killNote〉 | 收集 stdout/stderr(多位元組字元逐位元組分段輸出仍完整)、非 0 離開碼不拋錯、傳入之 env、執行檔不存在、輸出超量、計時器於先解決時清除、時限邊界上自行結束(taskkill 128)不報逾時、`killNote` 措辭 |
-| WScanDep 之串接 | `test/api-wsdEntry.test.mjs`「should stop with a timeout error naming <工具> from <變數> …」(syft、grype、osv-scanner 三案)、「should reject a syft, grype or osv-scanner time limit that is not a positive number…」 | 攔截 `spawn`,卡住之工具改啟動 `hangTool.mjs`(埠 8989,時限 8 秒);逾時訊息、樹狀結束、後續工具未啟動、無 `result.json`;不合法值於取工具前拒絕;掃描工具之呼叫序列斷言為 `['npm','tool','tool','tool','tool','spawn']`(以 `spawnSync` 啟動者記為 `spawnSync`,序列不符即失敗) |
+| WScanDep 之串接 | `test/api-wsdEntry.test.mjs`「should stop with a timeout error naming <工具> from <變數> …」(syft、grype、osv-scanner 三案)、「should reject a syft, grype or osv-scanner time limit that is not a positive number…」 | 攔截 `spawn`,卡住之工具改啟動 `hangTool.mjs`(連上埠由作業系統配發之 `hangRegistry`,原固定 8989;時限 8 秒);逾時訊息、樹狀結束、後續工具未啟動、無 `result.json`;不合法值於取工具前拒絕;掃描工具之呼叫序列斷言為 `['npm','tool','tool','tool','tool','spawn']`(以 `spawnSync` 啟動者記為 `spawnSync`,序列不符即失敗) |
 
 ## R-SCAN-SCOPE-01 掃描範圍只算 dependencies
 
@@ -405,7 +410,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 ### 規則(程式碼須長成什麼樣)
 
 1. **預設文字中立**:`src/`(含 `config.mjs` 之 `PACKAGE_NOTES`、`report.mjs` 之固定句、註解與 JSDoc)、`README.md`、`test/`、`sgud/` 不得出現特定使用端系統/專案/計畫之名稱,也不得寫使用端之現況與規劃(目前使用之版本、升版規劃).預設套件說明只留通用事實(漏洞名稱、CVSS、觸發條件、情境、套件本身之現況).測試需要系統名時一律用中立假名「範例系統」,README 範例用「某系統」.
-2. **`opt.systemName`**(S1 單行非空白字串;前後空白去除後使用;含換行或其他控制字元〔tab 除外〕、非字串、包裝物件、空白者視為未給):代入 `result.md`〈一、依賴套件掃描技術〉兩處——首句「進行{名}之依賴套件掃描」(`src/report.mjs:60`)與第 1 點「使用 syft 掃描{名}安裝依賴」(`:63`);未給時用中立說法「進行依賴套件掃描」「使用 syft 掃描已安裝之依賴」.
+2. **`opt.systemName`**(S1 單行非空白字串;前後空白去除後使用;含換行、**Unicode 之 Cc／Cf／Zl／Zp 類字元〔判定即 wsemi `maskDiagCtrl`,不自寫字元清單;tab 除外〕**——含 C0／C1 控制字元、DEL、U+0085、U+2028、U+2029、雙向控制〔U+202A～U+202E、U+2066～U+2069、U+200E、U+200F、U+061C〕、零寬字元〔U+200B～U+200D、U+2060、U+FEFF〕、軟連字號 U+00AD〔2026-12-15 sd1221 起,原只拒 C0、DEL、U+0085、U+2028、U+2029〕——、非字串、包裝物件、空白者視為未給;`heading` 同;理由:系統名寫入報告與日誌,雙向控制與零寬字元可使顯示與實際內容不同;`isLine(v)` 為 `typeof v === 'string' && v.trim() !== '' && maskDiagCtrl(v.replaceAll('\t', ' ')) === v.replaceAll('\t', ' ')`,含零寬連字之 emoji 序列亦被拒):代入 `result.md`〈一、依賴套件掃描技術〉兩處——首句「進行{名}之依賴套件掃描」(`src/report.mjs:60`)與第 1 點「使用 syft 掃描{名}安裝依賴」(`:63`);未給時用中立說法「進行依賴套件掃描」「使用 syft 掃描已安裝之依賴」.
 3. **`opt.packageNotes`**(O1 一般物件:套件名 → `{ heading?, body }`):與預設說明合併(`mergePackageNotes`,`src/scanOpt.mjs:103`)——套件名相同者覆寫(位置不變),不同者新增於預設說明之後;`body` 必給且為非空白字串(否則該筆忽略),`heading` 選給且為單行非空白字串(否則覆寫沿用預設標題、新增用「【套件名 套件說明】」);原樣輸出、不跳脫;不改動預設說明與呼叫端之物件;以 `__proto__`、`constructor` 為鍵不污染原型(結果物件原型為 null).被 osv-scanner、grype 或 ex-sbom 任一標注之套件才顯示(`src/report.mjs:149`).
 4. **輸入檢測集中於 `parseWsdOpt`**(`src/scanOpt.mjs:140`),`WScanDep` 於路徑參數檢查(R-PATH-PARAM-01)後即呼叫(`src/WScanDep.mjs:169`,先於任何下載、讀 npm 設定與寫入);**opt 之讀取一律經 wsemi `getOptReader`**(R-OPT-READER-01):`opt` 為 `undefined`／`null` 視為未給;其他非一般物件(判定同 wsemi `isPlainObj`,見 R-PLAINOBJ-01——原型為 `Object.prototype` 或 `null`,含他 realm 之原生 `Object` 原型;不讀 `Symbol.toStringTag`;陣列、`Date`、`Map`、class 實例、函數、包裝物件、原型為其他物件者〔含原型為無原型之物件〕、已撤銷之 Proxy、`getPrototypeOf` 陷阱拋錯之 Proxy 皆否;模組命名空間、`arguments`、以 `Symbol.toStringTag` 偽稱他種類之一般物件皆是)**視為未給、全取預設,不報錯**(2026-12-02 起;原 reject `invalid opt: must be a plain object`);只讀自有屬性(含不可列舉者,不讀繼承之鍵,Proxy 之 `get` 陷阱不被諮詢);各鍵給了而非預期或讀取拋錯者視為未給、改用預設,不報錯;已移除之 `fdTools` 給了(非 `undefined`／`null`,或讀取拋錯)即拋 `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`(V6,先於任何警告;R-BIN-ENSURE-01 規則 7;`opt` 為非一般物件時其鍵一概不讀、不拒);其餘未宣告之鍵不讀其值、忽略;每鍵只讀一次;不改寫 `opt`.`parseWsdOpt` 除 `fdTools` 外對任何輸入不拋錯.
 5. **`opt.debug === true`**(恰為布林 true,只取自有屬性;其他值視為 false)時,非預期或讀取拋錯之選項另警告:固定詞彙、不含傳入之值與鍵名;`systemName`、`packageNotes` 之警告由 `getOptReader` 輸出(同一 tag、同一鍵每行程一次,去重表與 wsemi 共用),`funLog` 本身、說明項(entry、heading)與未宣告之鍵由本檔輸出(同一原因每行程一次);`resetWarned()` 供測試重設兩者;出口為 `opt.funLog(msg, info)`(函數;拋錯與回傳 rejected promise 皆吞掉),否則 `console.warn`;`info` 為 `{ fn: 'w-scan-dep WScanDep', reason: 'invalid'|'unreadable'|'unknown', key: 選項名|'packageNotes'|'*' }`(2026-12-02 起;原 `{ fn: 'WScanDep', reason, key: 'opt.<選項>' }`);`funLog` 非函數或讀取拋錯時以 `console.warn` 警告該鍵;`debug` 非 true 時不讀 `funLog`.
@@ -429,6 +434,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | --- | --- | --- |
 | 預設中立(規則 1) | `test/unit-reportOpt.test.mjs`〈predefined text is neutral〉 | 兩處中立說法;報告與預設說明皆不含「系統」;預設 vue 說明保留通用事實(Vue2 已知漏洞表)而無使用端現況與規劃;與修前產出之差異恰為白名單 4 行;章節結構與修前相同 |
 | systemName(規則 2) | 同檔〈systemName〉 | 代入兩處且其餘不變;去前後空白;截圖失敗亦代入;16 種非預期值(含換行、U+2028、NUL、DEL、包裝物件)視為未給 |
+| 單行之字元類(規則 2;sd1221) | `test/unit-scanOpt.test.mjs`〈opt.systemName (S1 單行非空白字串)〉 | 23 個碼位(U+202A～U+202E、U+2066～U+2069、U+200E、U+200F、U+061C、U+200B～U+200D、U+2060、U+FEFF、U+0080／0081／008F／0090／009F、U+00AD)各於中段、首、尾之 `systemName` 視為未給(不拋錯);tab 與一般文字照收;BMP 全範圍逐碼對拍 `maskDiagCtrl`(被拒者恰為其會改寫者,tab 除外);`packageNotes.heading` 含此類字元者沿用預設標題;修前(自寫之字元清單)紅 |
 | packageNotes(規則 3) | 同檔〈packageNotes〉 | 新增(順序在預設之後)、未標注者不顯示、heading 預設、覆寫(位置不變)、只給 body 沿用預設標題、非預期 heading/entry/packageNotes 之退回預設、`Object.create(null)`、getter 拋錯、`__proto__`、預設與傳入物件不被改動(凍結物件)、原樣輸出 |
 | 等價(規則 6) | 同檔〈equivalent to the current report〉、`test/unit-readmeRestore.test.mjs`、golden `test/fixtures/report-restored-{ok,ng}.golden.md`、夾具 `test/tools/reportFixture.mjs` | 截圖成功與失敗兩種報告逐字等於修前產出;README 之還原範例(`restore-example` 標記間)取出後代換為中立假名,通過檢測且產出同一份 golden |
 | opt 檢測(規則 4、5) | `test/unit-scanOpt.test.mjs` | opt 本身(4 種一般物件之未給、15 種非一般物件視為未給〔能帶屬性者帶上有效之 `systemName`、`packageNotes`、`debug`,不被讀取〕;模組命名空間與 `Symbol.toStringTag` 偽裝有效,見 R-PLAINOBJ-01〈對應測試〉)、`fdTools`(7 種值拒、其餘鍵有效仍拒、`undefined`／`null` 為未給且 debug 時不當成未宣告之鍵、讀取拋錯〔存取器、`getOwnPropertyDescriptor` 陷阱〕拒、存取器恰讀 1 次、繼承之 `fdTools` 與 Proxy 之 `get` 陷阱不被讀,見 R-OPT-READER-01)、只讀自有屬性(繼承鍵、Proxy `get` 陷阱、不可列舉、debug 非 true 不讀 funLog)、各鍵正規化、getter/Proxy 拋錯(debug 時 `unreadable`)、每鍵只讀一次、entry 只讀一次、跨 realm 物件、不改寫(凍結)、`__proto__`、debug 警告(固定詞彙、不含值與鍵名、去重、funLog 路徑與 `info` 形式、async funLog 不成為 unhandledRejection) |
@@ -585,7 +591,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 4. **已移除之鍵 `opt.fdTools` 給了即拒**(V6、原則 14;R-BIN-ENSURE-01 規則 7):`rd.status('fdTools') !== 'absent'`(給了〔非 `undefined`／`null`〕或讀取拋錯)即拋 `REMOVED_FDTOOLS`(`invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`,指向 `W_BIN_CACHE`),`src/scanOpt.mjs:145`,先於任何警告、下載與寫入;只讀自有屬性、一次(繼承之 `fdTools`、Proxy 之 `get` 陷阱不被讀).**其餘未宣告之鍵不讀其值**(V7):`debug` 時以 `Reflect.ownKeys`(只列自有之字串鍵名,不取描述子、不呼叫存取器)判斷是否有未宣告之鍵,提示一次,不含鍵名;`fdTools`(此處只可能為 `undefined`／`null`)不算未宣告.〔變更紀錄〕sd795 首輪(主控任務書「給了該鍵之處置依 V4:未知鍵不讀」)曾改為不讀取、忽略,主控裁定該任務書未對照 V6,sd795b 恢復.
 5. **警告之出口與 `info`**:同 R-REPORT-TEXT-01 規則 5;本檔自行輸出者(`funLog` 本身、說明項 entry／heading、未宣告之鍵)與 `getOptReader` 輸出者之 `info` 同形(`{ fn: TAG, reason, key }`).
 6. **相依**:`wsemi` ≥ 1.9.91(`getOptReader` 之 `rd.opt`、`rd.status`、只讀自有屬性),`package.json` 現為 `^1.9.93`.
-7. **`WScanDep.ensureBins(opt)` 為有嚴格鍵之轉傳入口**(2026-12-02 sd795b;V4 丙、V8、V16):下游 wsemi `fsEnsureBins`(1.9.93)之 `cacheDir`、`mirror`、`offline`、`fetch`、`names` 等給了而無效即 `E_ARG`,但其本身以 `get(opt, …)` 讀取、不拒類別實例等非一般物件;故本入口(`src/ensureBins.mjs`):①`opt` 給了而非一般物件(`rd.opt` 為 `'invalid'`)或不可讀(`'unreadable'`;或列鍵、取描述子拋錯)→ reject `invalid opt: must be a readable object`(同 `rd.strict` 之訊息,V19、不帶值;`code` 為 `'E_ARG'`、`step` 為 `'argument'` 同下游之引數錯誤),先於任何下載與建立資料夾,**以 reject 回報**(`ensureBins` 為 async,不同步拋出);②一般物件(含原型為 `null`)只取其自有屬性,逐鍵複製描述子(`forwardOpt`:資料屬性取當下之值,存取器照原樣交下游、本層不呼叫,故每鍵只由下游讀一次、讀取拋錯由下游以 `E_ARG` 拒絕),不展開類別實例之鍵;③`floatingManifestUrl`(會改變清單之信任錨)與 `pkgRoot`(固定為本套件根)依名稱排除、**不讀其值**;④轉傳之鍵之檢測仍由下游(V8).`opt` 為 `undefined`／`null` 視為未給.
+7. **`WScanDep.ensureBins(opt)` 為有嚴格鍵之轉傳入口**(2026-12-02 sd795b;V4 丙、V8、V16):下游 wsemi `fsEnsureBins`(1.9.93)之 `cacheDir`、`mirror`、`offline`、`fetch`、`names` 等給了而無效即 `E_ARG`,但其本身以 `get(opt, …)` 讀取、不拒類別實例等非一般物件;故本入口(`src/ensureBins.mjs`):①`opt` 給了而非一般物件(`rd.opt` 為 `'invalid'`)或不可讀(`'unreadable'`;或列鍵、取描述子拋錯)→ reject `invalid opt: must be a readable object`(同 `rd.strict` 之訊息,V19、不帶值;`code` 為 `'E_ARG'`、`step` 為 `'argument'` 同下游之引數錯誤),先於任何下載與建立資料夾,**以 reject 回報**(`ensureBins` 為 async,不同步拋出);②一般物件(含原型為 `null`)只取其自有屬性,逐鍵複製描述子(資料屬性取當下之值,存取器照原樣交下游、本層不呼叫,故每鍵只由下游讀一次、讀取拋錯由下游以 `E_ARG` 拒絕),不展開類別實例之鍵;③`floatingManifestUrl`(會改變清單之信任錨)與 `pkgRoot`(固定為本套件根)依名稱排除、**不讀其值**;④轉傳之鍵之檢測仍由下游(V8).`opt` 為 `undefined`／`null` 視為未給.**(2026-12-15 sd1221)上述①～④改由 wsemi 1.9.114 起之 `fsEnsureBins` 之 `callerOpt` 一行完成**(`fsEnsureBins('bin/manifest.json', { pkgRoot: ROOT, callerOpt: opt })`),本層自寫之 `errOpt`、`forwardOpt`、`NOT_FORWARDED` 約 40 行已刪;另 wsemi 注入用之鍵(`fs`、`crypto`、`Readable`、`pipeline`、`spawn`、`path`)與 `callerOpt` 亦不讀、不採用(R-BIN-ENSURE-01 規則 8).
 
 ### 盤點指令與站點全集
 
@@ -597,7 +603,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | Grep `Object\.keys\(opt\|\.\.\.opt\|opt \|\|` 於 `src/WScanDep.mjs`、`src/scanOpt.mjs` | 無 | 已套 |
 | `src/exsbom.mjs`、`src/npmRegistry.mjs`、`src/updatelist.mjs` 之 `opt` 參數(內部函數,不對外匯出;`exsbom` 之 `opt.snapshot`、`opt.workRoot` 等為測試注入) | 不屬 `WScanDep` 之 `opt`,不在本規則 | 刻意不套 |
 | Grep `\.\.\.o\b\|\|\| {}\|opt \|\|` 於 `src/ensureBins.mjs` | 無(不再以解構展開 `opt`) | 已套(2026-12-02 sd795b) |
-| `src/ensureBins.mjs` 之 `opt`(`WScanDep.ensureBins` 靜態屬性;規則 7) | `forwardOpt` 為轉傳之唯一站點,`:73-83` 入口 | 已套(2026-12-02 sd795b) |
+| `src/ensureBins.mjs` 之 `opt`(`WScanDep.ensureBins` 靜態屬性;規則 7) | 2026-12-15 起:`fsEnsureBins(…, { pkgRoot, callerOpt: opt })` 為轉傳之唯一站點;Grep `forwardOpt\|errOpt\|NOT_FORWARDED` 於 `src/` 無命中 | 已套(2026-12-02 sd795b;2026-12-15 sd1221 改由 wsemi `callerOpt`) |
 
 ### 對應測試
 
@@ -739,6 +745,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 ### 已知限制
 
 - 只判參數本身,不判指向之位置(如 `fdOut` 指向使用者資料夾);不拒 `' . '` 等尾端空白、點被 Windows 修剪之寫法(非本項範圍).
+- 不檢查 `fdOut` 之中間元件是否為連結(2026-12-16 sd1221b,外審發現):`test`、`scan`、`exsbom-work` 預先被置為 junction／符號連結時,固定檔名之寫入與刪除落到連結目標(`pics` 為連結者只移除連結本身;實測).判定**不在本套件防護範圍**:`fdOut` 由呼叫端選定、屬呼叫端之專用工作資料夾,能在其下放置連結者已有寫入權;README〈使用〉節寫明 `fdOut` 須為專用資料夾、不得指向他人可寫之位置.改變此判定(要擋)時以 wsemi `fsGetEntryKind` 判 `link`,不自寫.
 
 ## R-SCAN-RESULT-01 掃描結果解析失敗即失敗
 
@@ -793,6 +800,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | 站點 | 失敗時 | 判定 |
 | --- | --- | --- |
 | `npm ls`(無輸出、非 JSON、空樹、錯誤物件、部分樹、套件名不可查詢) | 原略過該套件 | 已套(規則 1～3) |
+| `npm ls` 逾時(2026-12-15 sd1221 起有時限,`W_NPM_LS_TIMEOUT`) | 結束子行程樹,列為無法追出(固定詞彙),不重試、不中止整個掃描 | 已套(R-EXTOOL-TIMEOUT-01) |
 | osv markdown 表格解析不到而 `osv.json` 有 | 原待更新清單漏列 | 已套(規則 4) |
 | `ex-sbom.log` 讀不到(`captureExSbom`) | 原當成分析沒有失敗 | 已套(規則 5) |
 | grype／osv-scanner 結果檔、syft／grype 舊產物 | — | 已套(R-SCAN-RESULT-01) |
@@ -809,7 +817,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 ### 對應測試與變異
 
-`test/unit-updatelist.test.mjs`(攔截 `spawnSync`,20 案)、`test/api-wsdEntry.test.mjs`「list the packages whose path cannot be traced」、`test/api-exsbomLog.test.mjs`(2 案;`test/tools/fakeExSbomUi.mjs` 扮 ex-sbom 網頁,經真實 `captureExSbom` 與 headless shell,只連本機).執行:`npx mocha --no-parallel "test/unit-updatelist.test.mjs" "test/api-exsbomLog.test.mjs" --timeout 180000`.變異(2026-12-04)U1～U14 皆被抓到.
+`test/unit-updatelist.test.mjs`(攔截 `spawn`〔2026-12-15 起 `npm ls` 經 `runTool`,原攔截 `spawnSync`〕,含時限與環境變數解析、逾時列為無法追出、stderr 片段經 `maskDiagText` 等案)、`test/api-updatelistTimeout.test.mjs`(真實行程＋假 npm,R-EXTOOL-TIMEOUT-01)、`test/api-wsdEntry.test.mjs`「list the packages whose path cannot be traced」、`test/api-exsbomLog.test.mjs`(2 案;`test/tools/fakeExSbomUi.mjs` 扮 ex-sbom 網頁,經真實 `captureExSbom` 與 headless shell,只連本機).執行:`npx mocha --no-parallel "test/unit-updatelist.test.mjs" "test/api-exsbomLog.test.mjs" --timeout 180000`.變異(2026-12-04)U1～U14 皆被抓到.
 
 ## R-WSEMI-REUSE-01 用 wsemi 既有函數,不自寫
 
@@ -821,48 +829,182 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | 環境變數之正數秒 | `isenum(t, { gt: 0 })` | `proc.mjs` `timeoutMsFromEnv` |
 | 逾時競速 | `pmTimeout`(毫秒須整數,先 `Math.ceil`;超出計時器範圍者傳 1,同 `setTimeout`) | `proc.mjs` `within` |
 | 延遲 | `delay` | `exsbom.mjs` |
-| 讀 JSON 檔 | `fsReadJson` | `scan.mjs`、`toolVersions.mjs` |
+| 讀 JSON 檔 | `fsReadJson`(R-JSON-MSG-01) | `scan.mjs`、`toolVersions.mjs`、`install.mjs` `readJsonIfExists`、`exsbom.mjs` `captureExSbom`(讀 SBOM)、`toolg/genBinManifest.mjs`(2026-12-15 sd1221 增後三處) |
+| 取得外部執行檔之 `opt` 轉傳 | `fsEnsureBins('bin/manifest.json', { pkgRoot, callerOpt: opt })`(R-BIN-ENSURE-01 規則 8) | `ensureBins.mjs`(2026-12-15 取代自寫 `errOpt`、`forwardOpt`、`NOT_FORWARDED`) |
+| 埠之監聽者查詢(取明細) | `execProcessPortPidsSync(port, { useBoth: true, returnDetail: true })`(R-EXSBOM-PORT-01 規則 1) | `exsbom.mjs` `portListeners`(2026-12-15 取代 `onTrace` 之 settle 事件) |
+| 有界重試 | `pmRetry`(R-EXSBOM-PORT-01 規則 2;R-GENBIN-NET-01) | `exsbom.mjs` `ownsPortRetry`、`toolg/genBinManifest.mjs` `request`(2026-12-15) |
+| 結束行程樹 | `execProcessKillPidSync(pid, { timeout, returnDetail })`(R-TREEKILL-PATH-01) | `proc.mjs` `killTree`、`exsbom.mjs` `stopChild`(2026-12-15) |
+| 單行字串之字元類判定 | `maskDiagCtrl`(R-REPORT-TEXT-01 規則 2) | `scanOpt.mjs` `isLine`(2026-12-15) |
+| 診斷文字之單行化與憑證遮罩 | `maskDiagText(s, [], { oneline: true, maxLen })` | `updatelist.mjs` `npmLs` 之 stderr 片段(2026-12-15) |
+| 外部程式(非同步、逾時) | `execCli(cmd, args, { cwd, timeoutMs })` | `toolg/genBinManifest.mjs` `extractMember`(2026-12-15) |
 | 子物件只讀自有屬性 | `getOptReader(…).read` | `scanOpt.mjs`(`packageNotes` 與其各 entry) |
 | 一般物件判定 | `isPlainObj`(R-PLAINOBJ-01) | `npmRegistry.mjs` |
 | 路徑位於資料夾內(含基準夾本身) | `isPathInside(b, p, { includeSelf: true })`(R-PATHIN-01 規則 2) | `layout.mjs` `assertToolsOutside`(2026-12-14) |
 | 字串截斷(UTF-16 碼元,刪節號 `…`) | `strTruncate(s, n, { ellipsis: '…' })`(`maxChars` 非有限正整數者改為拋錯,原自寫為不截或不當截) | `exsbom.mjs` `exitReasonFromLog`(單行 300、總長 `maxChars`;2026-12-14) |
 | 行程是否存活 | `isPidAlive`(pid 0、超出範圍者視為不存活,ESRCH 以外之錯誤保守視為存活) | `exsbom.mjs` `cleanStaleWork`(原自寫 `process.kill(pid, 0)` 對 pid 0 成功而視為存活,建立者 PID 為 0 之子夾由保留改為清除;超出範圍者原即清除;2026-12-14) |
 
-刻意不換:①`taskkill`／`netstat` 等以 `System32` 絕對路徑啟動(`execProcessKillPid` 以 PATH 尋找,絕對路徑屬加固;主控裁定);②`exsbom.mjs` `portListeners` 以 `onTrace` 之 `settle.msg` 取失敗原因,不改 `returnDetail`(其對埠號不合法與 `opt` 不可讀仍回 `null` 而無訊息);③`install.mjs` 之 `readJsonIfExists`(需分「不存在」與其他錯誤碼);④`exsbom.mjs` 讀 SBOM 之 `JSON.parse`(盤查未列,本即拋錯);⑤(2026-12-14 逐項核實,取代原「需擴充者另輪處理」)截斷、`layout` 之含自身內含判定已換(見上表);其餘維持自寫,理由與證據:`killTree`／`stopChild`(R-TREEKILL-PATH-01,wsemi 之 `execProcessKillPidSync` 與 `execCli` 以裸名 `taskkill` 由 PATH 尋找,PATH 前端有同名檔時殺不掉子行程樹;本套件以 `System32` 絕對路徑呼叫)、`runTool`／`npm ls`(`execCli` 逾 `maxBuffer` 時回 `ok: true` 加 `truncated: true` 靜默截斷,逾時殺樹亦經裸名 `taskkill`;本套件須完整收集輸出並於逾出時拋錯)、`scanOpt.mjs` 之 `warnOnce`(`getOptReader` 之 `rd.warn` 訊息為 `invalid opt.<鍵>: must be …`、`ropt.known` 每個未知鍵一行且含鍵名,與本套件固定詞彙及不顯示鍵名之規則衝突;不可列舉之未知鍵亦不報)、`WScanDep.mjs` 之路徑參數檢查(訊息 `must be a non-empty string` 與 wsemi 之 `must be a non-blank string` 逐字不同)、`npmRegistry.mjs` 之 `cleanRegistryUrl`(wsemi `isHttpUrl` 較 `new URL` 嚴:拒 `http:host`、`http:/host`、反斜線、前後空白、`https:///x`,會改變合法輸入之處置).
+刻意不換(2026-12-15 sd1221 重列;原①②③④已因 wsemi 1.9.114 起殺樹改用 `System32` 絕對路徑、`returnDetail`、`fsReadJson` 而改為「已換」,見上表):①`netstat`／`netsh`／`tasklist` 之全表快照、保留埠、映像名查詢維持自寫之 `spawnSync`(wsemi 之 `execProcessPortPidsSync` 只查單一埠、無全表;已各加 30 秒時限,R-EXTOOL-TIMEOUT-01);②`runTool`(syft、grype、osv-scanner、`npm install` 以外之 `npm config list`、`npm ls`)不換 `execCli`:`execCli` 無 shell 選項(Windows 下 `npm` 為 `npm.cmd`,`runTool` 以 `shell: true` 起)、逾 `maxBuffer` 時回 `ok: true` 加 `truncated: true` 靜默截斷(本套件須完整收集輸出並於逾出時拋錯)、時限以毫秒傳入而本套件以環境變數之秒數設定並共用 `timeoutMsFromEnv`,且 `runTool` 之逾時訊息、樹狀結束與守門測試(R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01、R-TREEKILL-PATH-01)已建立;`npm ls` 因此選 `runTool` 而非 `execCli`(`toolg` 之 tar 解壓無需 shell,選 `execCli`);③(2026-12-14 逐項核實)截斷、`layout` 之含自身內含判定已換(見上表);其餘維持自寫,理由與證據:`scanOpt.mjs` 之 `warnOnce`(`getOptReader` 之 `rd.warn` 訊息為 `invalid opt.<鍵>: must be …`、`ropt.known` 每個未知鍵一行且含鍵名,與本套件固定詞彙及不顯示鍵名之規則衝突;不可列舉之未知鍵亦不報)、`WScanDep.mjs` 之路徑參數檢查(訊息 `must be a non-empty string` 與 wsemi 之 `must be a non-blank string` 逐字不同)、`npmRegistry.mjs` 之 `cleanRegistryUrl`(wsemi `isHttpUrl` 較 `new URL` 嚴:拒 `http:host`、`http:/host`、反斜線、前後空白、`https:///x`,會改變合法輸入之處置).
+
+### 刪除站點:`rm` 與 wsemi `fsDeleteFileSafe`／`fsDeleteFolderSafe` 逐站比對(2026-12-15 sd1221;結論:11 站全部維持 `rm`)
+
+實測(`tmp/sd1221/probe-delete.mjs`,Windows、Node v24.22.1;探測腳本結束後隨 `tmp/` 清理,可依下列步驟重做:建夾具後各呼叫一次並記下是否仍存在、目標是否完好):
+
+| 目標 | `rm(p, { recursive: true, force: true })` | `fsDeleteFolderSafe(p)` | `rm(p, { force: true })`(檔案站) | `fsDeleteFileSafe(p)` |
+| --- | --- | --- | --- | --- |
+| 資料夾 | 刪 | 刪 | 拋 `ERR_FS_EISDIR` | 拒(`invalid fp: must be a file or not exist`) |
+| 資料夾連結(junction),目標有內容 | **只刪連結本身,目標完好** | **拒**(`invalid fd: must be a folder or not exist`) | 刪連結 | **拒** |
+| 失效之 junction(目標已不存在) | 刪 | **拒** | (未測) | (未測) |
+| 路徑為檔案(對資料夾站為型別不符;對檔案站為一般檔案) | 刪 | **拒** | 刪 | 刪 |
+| 不存在 | 無事 | 無事 | 無事 | 無事 |
+
+判準:**只要有一項會使現在刪得掉之物變成刪不掉,該站維持 `rm`**——上表之「連結」與「型別不符」兩列,`fsDelete*Safe` 皆拒收,而本套件各站之目標(隔離安裝資料夾 `node_modules`、截圖夾、ex-sbom 工作子夾、`.npmrc`、掃描工具之舊輸出檔)可能為前次殘留或使用者以連結(junction)建立者,拒收即使其後之重建、驗證與寫入無法進行(fail-closed 方向上雖安全,但屬「現在刪得掉變成刪不掉」之行為變更,且 `fsDelete*Safe` 為同步〔重試時阻塞事件迴圈〕)。`install.mjs` 之 `node_modules` 為連結者之既有行為由 `test/unit-clearNpmState.test.mjs` 之 junction 案釘住(連結被刪、目標完好)。
+
+| 站點 | 目標 | 現行 | 決定 |
+| --- | --- | --- | --- |
+| `WScanDep.mjs` `picsDir`(截圖失敗時作廢) | 資料夾 | `rm` recursive、force、`maxRetries: 3` | 維持(連結、型別不符會變刪不掉) |
+| `exsbom.mjs` `cleanStaleWork` 之舊工作子夾 | 資料夾 | 同上 | 維持 |
+| `exsbom.mjs` `shotsDir`(就緒後重建截圖夾) | 資料夾 | 同上 | 維持 |
+| `exsbom.mjs` `captureExSbom` 之 `finally` 清本次工作子夾 | 資料夾 | `rm` recursive、force、`maxRetries: 5` | 維持 |
+| `install.mjs` `clearNpmState` 之 `node_modules`、`package-lock.json` | 資料夾(可為 junction)與檔案 | `rm` recursive、force、`maxRetries: 5` | 維持(junction 案釘住) |
+| `npmRegistry.mjs` 重寫 `.npmrc` 前先刪 | 檔案 | `rm` force、`maxRetries: 5`(**非 recursive 時 `maxRetries` 被忽略**,實為無重試) | 維持 |
+| `scan.mjs`:107、108(SBOM 舊檔)、126(`grype.json`)、144、145(osv 之 md、json) | 檔案 | `rm(p, { force: true })`,**無重試**;失敗即拋錯使整個掃描中止(fail-closed:舊結果不得被誤讀為本次) | 維持:改 `fsDeleteFileSafe` 可多得至多數次重試(防毒短暫占用),但拒收連結,屬行為變更;**不改**,列為可選之改進(見 `sgud/feedback/feedback.md`),待裁示 |
+
+盤點指令:Grep `\brm\(` 於 `src/`(預期 11 站,如上表);Grep `fsDeleteFileSafe|fsDeleteFolderSafe` 於 `src/`(預期無)。
 
 語意備註:Windows(Node v24.22.1 實測)之 `fs.access` 本即不跟進 junction,與 `fsExists` 同回「存在」;`fs.existsSync`／`stat` 才跟進.檔案符號連結本機無建立權限,未實測.
 
-## R-TREEKILL-PATH-01 結束子行程樹:`taskkill.exe` 以 System32 絕對路徑呼叫
+## R-TREEKILL-PATH-01 結束子行程樹:一律經 wsemi `execProcessKillPidSync`(`taskkill.exe` 以 System32 絕對路徑呼叫)
 
-來源:2026-12-14 評估是否改用 wsemi `execProcessKillPidSync` 取代 `killTree`／`stopChild`,結論不改,並以測試鎖住「不得退為裸名」.
+來源:2026-12-14 評估是否改用 wsemi `execProcessKillPidSync` 取代 `killTree`／`stopChild`,當時 wsemi 以裸名 `taskkill` 呼叫而不改,並以測試鎖住「不得退為裸名」;**2026-12-15 sd1221**:wsemi 1.9.114 起 `execProcessKillPidSync` 亦以 `System32` 絕對路徑呼叫(讀其原始碼確認),前提消失,兩處改經 wsemi,守門測試保留且須仍有效.
 
 ### 規則(程式碼須長成什麼樣)
 
-1. `src/proc.mjs` 之 `killTree` 與 `src/exsbom.mjs` 之 `stopChild` 以 `join(SYS32, 'taskkill.exe')`(`SYS32` 取自 `SystemRoot`／`windir` 下之 `System32`)呼叫,**不得**以裸名 `taskkill` 呼叫:裸名經 PATH(及目前目錄)尋找,PATH 前端有同名可執行檔時被劫持,殺不掉子行程樹,且被判為「已結束」之路徑上不會有任何錯誤訊息.
-2. 離開碼 128(`taskkill` 找不到該行程,多為時限邊界上子行程剛好自行結束)視為正常,由 `waitChild` 處理;`killNote` 只於 `gone && killStatus === 0` 寫「已結束…子行程樹」,否則寫「未確認成功」與離開碼.
+1. `src/proc.mjs` 之 `killTree` 與 `src/exsbom.mjs` 之 `stopChild` 經 wsemi `execProcessKillPidSync(pid, { timeout, returnDetail })`;本套件**不得**自寫以裸名 `taskkill` 呼叫之程式:裸名經 PATH(及目前目錄)尋找,PATH 前端有同名可執行檔時被劫持,殺不掉子行程樹,且被判為「已結束」之路徑上不會有任何錯誤訊息.未來若 wsemi 退回裸名,`test/api-killTreePath.test.mjs` 轉紅.
+2. 逐項比對(改前自寫 → 改後):①離開碼 128(找不到該行程,多為時限邊界上子行程剛好自行結束)→ 明細之 `notFound: true`(wsemi 以離開碼 128 判定),`waitChild` 依 `k.notFound` 判為「剛好自行結束」不報逾時,`killStatus` 仍為離開碼(`k.code`);②`child.kill()` 後援:`killTree` 於 `!k.ok && child` 時照舊呼叫,PID 無效(wsemi 回 `false`,不殺任何行程)時以明細 `{ ok: false, pid: null, code: null, notFound: false, timedOut: false, msg: 'invalid pid' }` 代之並走後援;③逾時:`timeout: KILL_CMD_MS`(15 秒)傳給 wsemi,逾時得 `timedOut: true`、`ok: false` 而走後援;④`killNote` 只於 `gone && killStatus === 0` 寫「已結束…子行程樹(已脫離父子鏈之行程不在內)」(2026-12-16 sd1221b 起附涵蓋範圍,見 R-EXTOOL-TIMEOUT-01 規則 5),否則寫「未確認成功」與離開碼(不變).`killTree` 之回傳值由離開碼數字改為明細物件(內部函數,深層匯入者須改讀 `.code`).`stopChild` 不採信殺樹結果(其後以 `waitExit` 觀察)(不變).
 3. 上限時間(`timeoutMsFromEnv`、`within`)不變.
 
-### 為何不換 wsemi `execProcessKillPidSync`／`execCli`
+### 為何改為經 wsemi(2026-12-15)
 
-實測(PATH 前端放一份改名為 `taskkill.exe` 之他程式):wsemi 之同步結束函數與 `execCli` 逾時殺樹皆以裸名呼叫,結果為 `{ ok: false, code: 1 }` 且行程仍在;本套件之 `killTree` 回 0、根行程與 detached 孫行程皆結束.待 wsemi 改以 `System32` 絕對路徑呼叫後可重評(見 `sgud/feedback/feedback.md`).
+2026-12-14 之實測(PATH 前端放一份改名為 `taskkill.exe` 之他程式):wsemi 當時之同步結束函數與 `execCli` 逾時殺樹皆以裸名呼叫,結果為 `{ ok: false, code: 1 }` 且行程仍在.wsemi 1.9.114 起 `execProcessKillPidSync` 改以 `System32` 絕對路徑(`cp.spawnSync`)呼叫,並提供 `returnDetail`;本輪(1.9.115)以同一劫持夾具重跑 `test/api-killTreePath.test.mjs`,`killTree` 於劫持之 PATH 下仍回 `ok`、`code` 0、`notFound` 假,根行程與 detached 孫行程皆結束.`execCli` 之逾時殺樹是否亦已改絕對路徑未重測(本套件不用其殺樹).
 
 ### 盤點指令與站點全集
 
 | 盤點指令(可重跑) | 預期 |
 | --- | --- |
-| Grep `taskkill` 於 `src/` | 非註解之命中只有 `proc.mjs`(`killTree`)與 `exsbom.mjs`(`stopChild`)之 `join(SYS32, 'taskkill.exe')`,無裸名 |
+| Grep `taskkill` 於 `src/` | 無非註解之命中(殺樹皆經 wsemi) |
+| Grep `execProcessKillPidSync` 於 `src/` | `proc.mjs`(`killTree`)與 `exsbom.mjs`(`stopChild`)各一處 |
 
 ### 測試
 
 | 項目 | 測試檔 |
 | --- | --- |
 | 前提:PATH 前端假檔使裸名 `taskkill` 對不存在之 PID 回 1(真者回 128);絕對路徑不受影響 | `test/api-killTreePath.test.mjs` |
-| `killTree` 於劫持之 PATH 下回 0,結束根行程與 detached 孫行程 | 同上 |
+| `killTree` 於劫持之 PATH 下回明細 `ok: true`、`code: 0`、`notFound: false`(2026-12-15 前為數字 0),結束根行程與 detached 孫行程 | 同上 |
+| `killTree` 之明細與後援:找不到該行程(離開碼 128)回 `notFound` 與 `code` 128 並以 `child.kill()` 後援;PID 無效回 `ok: false` 並後援、未給 `child` 不拋錯;`waitChild` 於 PID 無效而改以 `child.kill()` 時仍報逾時、`killStatus` 為 `null`(sd1221) | `test/unit-proc.test.mjs`〈waitChild, killNote〉 |
 | `runTool` 逾時於劫持之 PATH 下訊息為「已結束…子行程樹」,無「未確認成功」,孫行程已結束 | 同上 |
 | `stopChild` 於劫持之 PATH 下仍結束 ex-sbom 假子行程樹 | `test/api-exsbomPort.test.mjs`(sd777 案之 PATH 劫持變體) |
 | 共用夾具(假 `taskkill.exe`、臨時 PATH、孫行程腳本、存活判定) | `test/tools/taskkillHijack.mjs` |
 
-變異:將 `killTree` 或 `stopChild` 改為裸名 `taskkill`,上列案轉紅(2026-12-14 實跑,各還原後回綠).執行:`npx mocha --no-parallel "test/api-killTreePath.test.mjs" "test/api-exsbomPort.test.mjs" --timeout 180000`.
+變異:2026-12-14(改經 wsemi 前)將 `killTree` 或 `stopChild` 改為裸名 `taskkill`,上列案轉紅(實跑,各還原後回綠);2026-12-15 改經 wsemi 後,守門測試於 wsemi 退回裸名時轉紅(夾具即 2026-12-14 之劫持夾具,現行 wsemi 1.9.115 綠),`src/` 側之機械變異見 sd1221 之 mutcheck 報告.執行:`npx mocha --no-parallel "test/api-killTreePath.test.mjs" "test/api-exsbomPort.test.mjs" --timeout 180000`.
+
+## R-EXTOOL-TIMEOUT-01 套件呼叫之每個外部程式皆有單次時限
+
+來源:2026-12-15 sd1221(主控提示:曾實測 `ex-sbom.exe --version` 不返回;本套件原 `npm ls`、netstat、netsh、tasklist 之 `spawnSync` 無時限,同步阻塞事件迴圈且不返回即永遠卡住)。
+
+### 規則(程式碼須長成什麼樣)
+
+1. **不得有無時限之外部程式呼叫**:`spawn`／`spawnSync`／`execFile*` 一律帶時限;會再起子行程者(npm、cmd.exe 包裝)以非同步 `runTool`(樹狀結束),不用 `spawnSync` 之 `timeout`(只終止直接子行程且整段阻塞).系統指令(netstat、netsh、tasklist)為單一程式、無子行程樹,以 `spawnSync` 之 `timeout`(`SYS_TOOL_MS` 30 秒)為限.
+2. **`npm ls`**:`src/updatelist.mjs` 之 `npmLs` 經 `src/proc.mjs` 之 `runTool('npm ls <名> --json', [], { label: 'npm ls', timeoutMs, envName: 'W_NPM_LS_TIMEOUT', cwd, shell: true, maxBuffer })`(非同步)。**為何選 `runTool` 而非 wsemi `execCli`**:同套件 `npm config list --json` 已用 `runTool` 且 `shell: true`(Windows 之 `npm` 為 `npm.cmd`,`execCli` 無 shell 選項);`runTool` 已有環境變數(秒)之時限約定、`taskkill` 樹狀結束與逾時訊息及其守門測試(R-TREEKILL-PATH-01);`execCli` 逾 `maxBuffer` 回 `ok: true` 加 `truncated: true`(靜默截斷)而不拋。時限單次(每個被標注之套件各一次),預設 60 秒(`W_NPM_LS_TIMEOUT`,正數秒、至多 2147483,值不合法於任何下載與寫入前拋錯,與 `W_NPM_CONFIG_TIMEOUT` 同寫法);逾時結束整個子行程樹,**該套件列入〈無法追出引入路徑之套件〉**(`UNTRACED.timeout` 固定詞彙 `npm ls 逾時未完成（可設環境變數 W_NPM_LS_TIMEOUT 調整時限）`),日誌兩行(runTool 之逾時訊息一行、追不出引入路徑一行),**不重試**(其他失敗重試至多 2 次),不使整個掃描中止(R-UPDATELIST-01:不以「無事」呈現);命令注入之防護(套件名只收 `/^[@a-z0-9._/-]+$/i`,否則不執行 `npm ls` 並列入無法追出者)不放寬;日誌內之 stderr 片段(超過 120 個 code point 者截斷並接 `...`,最長 123)先經 wsemi `maskDiagText(…, [], { oneline: true, maxLen: 120 })`.`computeUpdateList` 為 async(呼叫端 `await`,結果順序不變:依被標注套件之順序逐一查詢).
+3. **系統指令**:netstat(`listeningPorts`)、netsh(`excludedPorts`,ipv4／ipv6 各一次)、tasklist(`processNames`)各帶 `timeout: SYS_TOOL_MS`;逾時之處置見 R-EXSBOM-PORT-01 規則 6(netstat fail-closed 拋錯、netsh 略過該族、tasklist 失敗或逾時回空表).**凡以 `spawnSync` 取系統指令輸出者,先判 `r.error` 與 `r.status`,不解析失敗或逾時前之部分輸出**(2026-12-16 sd1221b:`processNames` 原未判,逾時前之部分輸出被採用).
+4. **逾時(含殺樹未確認、無法啟動)之後,呼叫端行程不得被子行程拖住**(2026-12-16 sd1221b):`runTool` 於任何拋錯之前一律 `child.stdout.destroy()`／`stderr.destroy()`(子孫行程仍握著管道——殺樹失敗,或中間父行程已結束而脫離父子鏈、`taskkill /T` 追不到者——時,本端讀取管道使事件迴圈不得結束);`waitChild` 於殺樹後仍未見子行程結束(`gone` 假)時 `child.unref()`(`npm install` 之 `stdio: 'inherit'` 無管道,只需此項).以真子行程驗:`test/api-runToolHostExit.test.mjs`(宿主不呼叫 `process.exit`,須自然結束).
+5. **「已結束子行程樹」之措辭須寫明涵蓋範圍**(2026-12-16 sd1221b):`taskkill /F /T` 依呼叫當下之父 PID 關係追樹,中間父行程已先結束者之子孫不在其內、離開碼仍為 0;故 `killNote` 之確認分支為「已結束…子行程樹(已脫離父子鏈之行程不在內)」,不得改回只寫「已結束…子行程樹」.
+6. **環境變數之錯誤訊息只帶變數名與範圍,不回顯其值**(dspec〈輸入參數之檢測機制〉K9;2026-12-16 sd1221b):`timeoutMsFromEnv` 之訊息 `環境變數 <名> 須為正數(秒,至多 2147483)`.
+
+### 站點全集(套件呼叫外部程式之每一處是否帶時限;2026-12-15 sd1221 盤點)
+
+盤點指令(可重跑):Grep `spawn\(|spawnSync\(|execFile|execSync|execCli|execProcess|runTool\(` 於 `src/`、`toolg/`。
+
+| 站點 | 外部程式 | 時限 | 備註 |
+| --- | --- | --- | --- |
+| `scan.mjs` `run` → `runTool` | syft | `W_SYFT_TIMEOUT`(預設 3600 秒) | 樹狀結束(R-SCAN-TIMEOUT-01) |
+| 同上 | grype | `W_GRYPE_TIMEOUT`(1800 秒) | 同上 |
+| 同上 | osv-scanner(markdown、json 各一次) | `W_OSV_SCANNER_TIMEOUT`(600 秒,各自計時) | 同上 |
+| `install.mjs` `npmInstall` | `npm install` | `W_NPM_INSTALL_TIMEOUT`(1200 秒) | 樹狀結束(R-NPM-TIMEOUT-01) |
+| `npmRegistry.mjs` `readCallerRegistry` → `runTool` | `npm config list --json` | `W_NPM_CONFIG_TIMEOUT`(60 秒) | 逾時即中止(R-NPM-REGISTRY-01) |
+| `updatelist.mjs` `npmLs` → `runTool` | `npm ls <名> --json` | `W_NPM_LS_TIMEOUT`(60 秒,單次) | **2026-12-15 新增**(原無時限) |
+| `exsbom.mjs` `launchOnce` | ex-sbom 常駐服務(`spawn`,非一次性指令) | 就緒期限 `READY_MS` 90 秒(每次嘗試),結束時 `stopChild`(殺樹 15 秒、`waitExit` 5＋5 秒) | 本套件不呼叫 `ex-sbom.exe --version` 之類一次性指令;版本取自 `bin/manifest.json`(`toolVersions.mjs` 讀檔),故無「不返回」之站點 |
+| `exsbom.mjs` `portListeners` → wsemi `execProcessPortPidsSync` | netstat、powershell(`Get-NetTCPConnection`) | `QUERY_TIMEOUT_MS` 20 秒(每個子指令);`ownsPortRetry` 至多 3 輪 | R-EXSBOM-PORT-01 |
+| `exsbom.mjs` `stopChild`、`proc.mjs` `killTree` → wsemi `execProcessKillPidSync` | taskkill | `timeout`(15 秒) | R-TREEKILL-PATH-01 |
+| `exsbom.mjs` `listeningPorts` | netstat | `SYS_TOOL_MS` 30 秒 | **2026-12-15 新增** |
+| `exsbom.mjs` `excludedPorts` | netsh(×2) | `SYS_TOOL_MS` 30 秒 | **2026-12-15 新增** |
+| `exsbom.mjs` `processNames` | tasklist | `SYS_TOOL_MS` 30 秒 | **2026-12-15 新增** |
+| `toolg/genBinManifest.mjs` `extractMember` → `execCli` | bsdtar(`tar`)解壓 | 120 秒 | **2026-12-15**(原同步 `execFileSync`、無時限) |
+| `toolg/genBinManifest.mjs` 之 `fetch` 與下載 | HTTP(非程式) | 重試至多 3 次(R-GENBIN-NET-01);下載經 wsemi `fsDownloadVerify` 系函數(自有時限) | — |
+| 測試端:`test/unit-genBinManifest.test.mjs` 之 `node --version` | node | 一次性、固定短命令 | 僅驗攔截,非產品站點 |
+
+### 對應測試
+
+| 項目 | 測試檔 | 說明 |
+| --- | --- | --- |
+| `npm ls` 卡住之時限、樹狀結束、事件迴圈不被阻塞(真實行程＋假 npm) | `test/api-updatelistTimeout.test.mjs` | 子行程跑 `computeUpdateList`,PATH 前端為 `test/tools/fakeNpm`(`ls` 之 hang 模式寫 pid 檔);時限 1 秒:列為無法追出(固定詞彙)、日誌含「逾時(超過」、20 ms 計時器之計數不停(事件迴圈未被阻塞)、假 npm 之 PID 已結束;逐套件各自限時且依掃描結果之順序續查;正常樹之順序;套件名不合規則者不起行程(注入防護)。修前(同步 `spawnSync`)2 案紅(卡住 → 外層以 40 秒牆鐘結束) |
+| `computeUpdateList` 之 `runTool` 串接、環境變數(秒)解析、stderr 片段遮罩 | `test/unit-updatelist.test.mjs`(攔截 `spawn`) | 見「變更斷言清單」(報告):`spawnSync` 簽章改 `spawn`,新增 `args` 為 `[]` 之斷言;逾時之日誌取自 `runTool` 之訊息(殺樹未確認時逐字釘住「未確認成功(taskkill 離開碼 …)」,不得再稱已結束;真實行程之 `api-updatelistTimeout` 釘住「已結束」);預設 60 秒界線以假時鐘驗(59999 毫秒前不殺);`NPM_LS_MAX_BUFFER`(128 MiB)與 70 MiB 輸出不被當成超量;無有效輸出之日誌逐字(stdout 字元數、stderr 片段) |
+| `WScanDep` 之串接:`W_NPM_LS_TIMEOUT` 不合法於任何下載與寫入前拒 | `test/api-wsdEntry.test.mjs`(早期拒絕之案涵蓋 4 個環境變數)、卡住之 `npm ls` 案(`W_NPM_LS_TIMEOUT=1`) | — |
+| 系統指令時限 | `test/unit-sysToolTimeout.test.mjs` | 見 R-EXSBOM-PORT-01 測試表 |
+| 逾時後呼叫端行程可結束(規則 4) | `test/api-runToolHostExit.test.mjs`(子行程角色在 `test/tools/hostExitChild.mjs`) | 脫離父子鏈之孫行程握著管道、殺樹失敗(`taskkill` 回非 0 且 `child.kill()` 無作用)兩案;修前版兩案皆逾 35 秒看門狗 |
+| 「已結束」措辭與環境變數訊息(規則 5、6) | `test/unit-proc.test.mjs`、`api-scanTimeout`、`api-wsdEntry`、`api-updatelistTimeout`、`unit-npmInstallTimeout`、`unit-scanTimeout` | 訊息以全文相等釘住 |
+
+## R-JSON-MSG-01 對外之錯誤不帶原生 `JSON.parse` 之訊息
+
+來源:2026-12-15 sd1221。原生 `JSON.parse` 之訊息帶輸入之內容片段(如 `Unexpected token 'o', ..."d/","x": not json" is not valid JSON`),寫進對外之錯誤會把檔案內容(鎖定檔、SBOM)帶出。
+
+### 規則(程式碼須長成什麼樣)
+
+1. 讀 JSON 檔一律經 wsemi `fsReadJson`(解析失敗為固定訊息之 `SyntaxError`、不含內容片段;檔首 BOM 先移除一個;`ENOENT` 等讀取失敗之 `error.code` 可分辨)。`ENOENT` 回 `null`(`install.mjs`)／拋讀取失敗(`exsbom.mjs`),其餘帶錯誤碼。
+2. 對外之錯誤文字用固定詞彙:`安裝後 <檔> 非有效 JSON 而無法驗證掃描範圍,不輸出 scope: 'dependencies'`、`安裝後無法讀取 <檔> 以驗證掃描範圍(<錯誤碼>),…`、`無法讀取或解析 SBOM(<檔>):非有效 JSON`／`…:讀取失敗(<錯誤碼>)`;不附 `e.message`。
+3. 既有行為不變:`readJsonIfExists` 之 `ENOENT` 回 `null`(視為無該鎖定檔,不拋錯)、讀取失敗(如目錄)帶錯誤碼(`EISDIR`);fail-closed(解析失敗即拋錯,不輸出 `scope: 'dependencies'`)。
+4. **HTTP 回應之 JSON 亦同**(2026-12-16 sd1221b):`res.json()` 之 `SyntaxError` 訊息帶本體片段(如 `Unexpected token '<', "<html>SECR"... is not valid JSON`),改拋固定訊息 `response is not valid JSON: <網址>`(不帶 `cause`)。
+
+### 盤點指令與站點全集
+
+盤點指令(可重跑):Grep `JSON\.parse` 於 `src/`、`toolg/`(預期:`npmRegistry.mjs` `readCallerRegistry` 一處〔解析命令 stdout,訊息已不附內容,見 R-NPM-REGISTRY-01 規則 5〕、`updatelist.mjs` 一處〔`npm ls` 之 stdout,解析失敗被吞並列為無法追出者,不外洩〕);Grep `\.message` 於 `src/install.mjs`、`src/exsbom.mjs` 之 JSON 讀取處(預期無)。
+
+| 站點 | 修前 | 處置 |
+| --- | --- | --- |
+| `install.mjs` `readJsonIfExists`(`assertDependenciesOnly` 讀兩份鎖定檔) | `JSON.parse` 之訊息寫入錯誤 | **已套**(`fsReadJson`) |
+| `exsbom.mjs` `captureExSbom` 讀 SBOM | 同上 | **已套** |
+| `toolg/genBinManifest.mjs` `main` 讀 `package.json`、`bin/manifest.json` | 同上 | **已套**(固定詞彙 `cannot read <檔>: not valid JSON`／`read failed (<碼>)`) |
+| `scan.mjs`、`toolVersions.mjs` | — | 原已用 `fsReadJson` |
+| `npmRegistry.mjs` `readCallerRegistry` | `JSON.parse` 錯誤訊息不附 | 維持(原即固定詞彙,R-NPM-REGISTRY-01 規則 5) |
+| `updatelist.mjs` `npmLs` | 解析失敗被吞 | 維持(不外洩;列為無法追出者) |
+| `toolg/genBinManifest.mjs` `getJson`(GitHub API 之回應) | 原生 `SyntaxError` 含本體片段,經主程式印出 | **已套**(2026-12-16 sd1221b;規則 4) |
+
+### 對應測試
+
+| 項目 | 測試檔 | 說明 |
+| --- | --- | --- |
+| 兩份鎖定檔之非有效 JSON 為固定訊息(含哨兵字串 `SNIPPET-XYZ-0xBEEF` 不外洩)、空檔與截斷之文字、目錄為檔案(`EISDIR`)、ENOENT 視為無、帶 BOM 之有效 JSON 照常解析 | `test/unit-installGuard.test.mjs` | 修前 3 案紅(原生訊息帶片段;BOM 被判無效) |
+| SBOM 之非有效 JSON、目錄、不存在之三種固定訊息 | `test/WScanDep.test.mjs`「SBOM 非有效 JSON 之訊息為固定詞彙…」(於啟動 ex-sbom 前即拋錯,離線可跑:`W_BIN_OFFLINE=1`＋`--grep`) | 修前之訊息以探測腳本對修前／修後各跑一次比對(報告附) |
+| `toolg` 之 `main` 讀檔之固定訊息 | `test/unit-genBinManifest.test.mjs`(CLI 案) | — |
+| `toolg` 之 API 回非 JSON 本體 | `test/unit-genBinManifest.test.mjs`(假伺服器回 `<html>SECRET-BODY</html>`) | 固定訊息、無 `cause`、不重試(1 次請求) |
+
+## R-GENBIN-NET-01 `toolg/genBinManifest.mjs` 之連線重試、錯誤碼與外部程式
+
+來源:2026-12-15 sd1221(照 w-scan-vulnerability 之同類修法)。發布者用之工具,不隨使用端執行;`bin/manifest.json` 之內容與產生規則不變。
+
+### 規則(程式碼須長成什麼樣)
+
+1. 取 release 資訊與校驗檔之 `fetch`:**單次請求帶時限**(`signal: AbortSignal.timeout`,`REQUEST_TIMEOUT_MS` 60 秒,涵蓋回應標頭與本體;`opt.requestTimeoutMs` 僅供測試;2026-12-16 sd1221b 起,原無時限)。**連線失敗**以 wsemi `pmRetry` 重試,**至多 3 次**(`MAX_ATTEMPTS`;輪間隔預設遞增,測試以 `opt.retryDelayMs` 縮短):「連線失敗」= 逾時(`err.name === 'TimeoutError'`),或 `TypeError` 且訊息為 `fetch failed`／`terminated` 且 `cause.code` 為字串。**只以 `instanceof TypeError` 判定是錯的**(2026-12-16 前):網址不合法、協定不支援、標頭值不合法亦拋 `TypeError`。**HTTP 錯誤**(非 2xx)不重試,直接拋 `HTTP <狀態>: <網址>`。
+2. 訊息:連線失敗 `network error (code <cause.code>|ETIMEDOUT) after 3 attempts: <網址>`(`cause` 為原錯誤);每次重試於日誌記 `network error (code X), retry n/2: <網址>`。其他 `TypeError` 拋固定訊息 `request rejected by fetch (TypeError[, code X]): invalid URL or header value (check GITHUB_TOKEN), not retried`,**不帶 `cause`、不帶原訊息**(原訊息回顯網址或權杖值,如 `Headers.append: "Bearer …" is an invalid header value`)。
+3. 解壓外部程式(`tar`)改非同步 `execCli(…, { cwd, timeoutMs: 120000 })`(原同步 `execFileSync`,停住事件迴圈);失敗訊息 `<工具>: extract failed (code N|timeout): <stderr 首段>`。
+4. 資產下載仍經 wsemi `fsDownloadFileVerify`(自有重試與錯誤碼,不變)。
+
+### 盤點指令與站點全集
+
+Grep `fetch\(` 於 `toolg/genBinManifest.mjs`(預期:`request` 一處,經 `pmRetry`);Grep `execFileSync|spawnSync` 於 `toolg/`(預期無)。
+
+### 對應測試
+
+`test/unit-genBinManifest.test.mjs`:假伺服器送一半本體即切斷連線(`knob.cut`):release 資訊與校驗檔各「切斷一次 → 重試後產生之清單與未切斷者相同、日誌一行含錯誤碼」「每次皆切斷 → 至多 3 次後中止、訊息帶 `cause.code`」「HTTP 503 → 不重試」;解壓為非同步(攔截 `cp.execFileSync/spawnSync/execSync`,產生過程 0 次呼叫);解壓失敗(位元組不是壓縮檔但校驗碼相符)為 `extract failed (code N)`;CLI 讀 `package.json`／`bin/manifest.json` 失敗之固定訊息。修前 7 案紅(無重試、訊息只有 `fetch failed`、`execFileSync`、解壓失敗為原生例外、CLI 讀檔訊息)。sd1221b 增:〈單次請求之時限〉(假伺服器 `hang` 模式:送出標頭後本體不傳完、或收到請求不回應;3 次 `ETIMEDOUT`、只卡一次則重試後清單相同)、非網路之 `TypeError` 3 案(網址不合法、`ftp:`、權杖含換行:固定訊息、不重試、不發請求)、非 JSON 本體 1 案。
 
 ## 改動範圍 → 瀏覽器／連網測試檔
 
@@ -873,6 +1015,8 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | `src/exsbom.mjs` | `test/WScanDep.test.mjs`〈captureExSbom〉;`test/api-wsdEntry.test.mjs` 之崩潰案、`test/api-exsbomPort.test.mjs` 與 `test/api-exsbomLog.test.mjs`(替身 ex-sbom;後者起 headless shell) | 〈captureExSbom〉中上傳 SBOM 之案連網;其餘否 |
 | `src/WScanDep.mjs`、`src/scan.mjs`、`src/report.mjs`、`src/updatelist.mjs` | `test/WScanDep.test.mjs`「test」(完整掃描) | 是 |
 | `src/install.mjs`、`src/npmRegistry.mjs` | `test/api-scanScope.test.mjs` | 是 |
+| `src/updatelist.mjs`、`src/proc.mjs`(2026-12-15;sd1221b) | `test/api-updatelistTimeout.test.mjs`(真實行程＋假 npm)、`test/api-runToolHostExit.test.mjs`(真子行程)、`test/api-killTreePath.test.mjs`、`test/unit-updatelist.test.mjs`、`test/unit-proc.test.mjs`、`test/unit-sysToolTimeout.test.mjs` | 否 |
+| `toolg/genBinManifest.mjs`(2026-12-15;sd1221b) | `test/unit-genBinManifest.test.mjs`(本機假伺服器,送一半本體即切斷連線、本體不傳完) | 否 |
 | 其他 | `test/unit-*`、`test/api-*`(除 `api-scanScope`) | 否——惟 `test/unit-runOsv.test.mjs` 之真 osv-scanner 案經 `ensureTestBins` 取執行檔:快取未備妥會下載、未設 `W_BIN_OFFLINE=1` 時仍連 GitHub 取主幹清單 |
 
 不連網可跑之 `test/WScanDep.test.mjs` 案:`--grep "opt.fdTools 已移除|SBOM 無法解析|候選埠全被占用|執行檔無法啟動"`.離線跑法:`W_BIN_OFFLINE=1`(快取須已備妥)＋代理環境變數指向本機未開之埠(原生執行檔)＋以預載模組拒絕 node 之非迴圈連線與查名.

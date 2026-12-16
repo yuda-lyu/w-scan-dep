@@ -34,6 +34,48 @@ export function fakeChildOk() {
     return c
 }
 
+//fakeLsChild, npm ls(以spawn啟動, src/updatelist.mjs經runTool)之假子行程: out為{ status, stdout, stderr }, 輸出寫入串流並結束後才發出exit、close;
+//out.error有值者為無法啟動(發出error事件)
+export function fakeLsChild(out) {
+    let c = new EventEmitter()
+    c.pid = 0
+    c.stdout = new PassThrough()
+    c.stderr = new PassThrough()
+    setImmediate(() => {
+        if (out.error) {
+            c.emit('error', out.error)
+            return
+        }
+        if (out.stdout) c.stdout.write(out.stdout)
+        if (out.stderr) c.stderr.write(out.stderr)
+        c.stdout.end()
+        c.stderr.end()
+        setImmediate(() => {
+            c.emit('exit', out.status, null)
+            c.emit('close', out.status, null)
+        })
+    })
+    return c
+}
+
+//fakeLsHang, 永不結束之npm ls假子行程(pid為0, 無效PID: 殺樹時wsemi回false, 改以child.kill()結束, 該呼叫使其發出exit/close); kills記錄child.kill()之呼叫次數
+export function fakeLsHang() {
+    let c = new EventEmitter()
+    c.pid = 0
+    c.kills = 0
+    c.stdout = new PassThrough()
+    c.stderr = new PassThrough()
+    c.kill = () => {
+        c.kills++
+        c.stdout.end()
+        c.stderr.end()
+        c.emit('exit', null, 'SIGTERM')
+        c.emit('close', null, 'SIGTERM')
+        return true
+    }
+    return c
+}
+
 //fakeToolOk, 掃描工具(以spawn啟動, scan.mjs runTool)之假子行程: 有stdout/stderr串流, 串流關閉後發出close
 export function fakeToolOk() {
     let c = new EventEmitter()

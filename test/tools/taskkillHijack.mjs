@@ -1,8 +1,8 @@
 //測試輔助(不帶.test.中綴): 於 PATH 最前端放一個同名之假 taskkill.exe, 證明被測物以 System32 絕對路徑呼叫 taskkill(不經 PATH 以裸名尋找)
 //
-//why: 以裸名 'taskkill' 起行程(如 wsemi 之 execProcessKillPid、execCli 之逾時結束)時, 由 PATH 依序找 taskkill.exe;
+//why: 以裸名 'taskkill' 起行程時, 由 PATH 依序找 taskkill.exe;
 //     PATH 前端若有一個同名檔(可由使用者可寫之資料夾放入), 結束子行程樹之動作即被它取代。本套件之 src/proc.mjs killTree 與 src/exsbom.mjs stopChild
-//     皆以 System32 絕對路徑呼叫, 不受影響(R-TREEKILL-PATH-01); 此工具供守門測試造出「PATH 前端有假 taskkill」之環境。
+//     皆經 wsemi execProcessKillPidSync(1.9.114 起以 System32 絕對路徑呼叫 taskkill), 不受影響(R-TREEKILL-PATH-01); 此工具供守門測試造出「PATH 前端有假 taskkill」之環境。
 //假 taskkill.exe 為 System32\whoami.exe 之複本(無害: 收到 /F /T /PID 等引數即以離開碼 1 結束, 殺不了任何行程; 真 taskkill 對不存在之 PID 回 128)
 import fs from 'node:fs'
 import path from 'node:path'

@@ -12,8 +12,7 @@ describe('npmInstall', function() {
     this.timeout(120000)
 
     let root = path.resolve('./test/_tmp/npmInstall')
-    let port = 8985
-    let reg = null
+    let reg = null //夾具伺服器由作業系統配發埠(listen(0)), 與他套件同機並行時不互撞
 
     let env = () => ({
         npm_config_registry: reg.url,
@@ -30,7 +29,7 @@ describe('npmInstall', function() {
     before(async function() {
         fs.rmSync(root, { recursive: true, force: true })
         fs.mkdirSync(root, { recursive: true })
-        reg = await hangRegistry(port)
+        reg = await hangRegistry(0)
     })
 
     after(async function() {

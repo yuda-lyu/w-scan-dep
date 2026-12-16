@@ -3,6 +3,7 @@
 import net from 'net'
 
 
+//port給0由作業系統配發(夾具伺服器首選), 實際之埠與網址於回傳物件之port與url
 export async function hangRegistry(port) {
     let accepted = 0
     let socks = new Set()
@@ -20,7 +21,9 @@ export async function hangRegistry(port) {
         srv.once('error', reject)
         srv.listen(port, '127.0.0.1', resolve)
     })
+    port = srv.address().port
     return {
+        port,
         url: `http://127.0.0.1:${port}/`,
         accepted: () => accepted,
         open: () => socks.size,

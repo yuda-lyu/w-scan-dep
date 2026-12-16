@@ -50,7 +50,7 @@ import { readToolVersions } from './toolVersions.mjs'
 import { runScan, scanTimeoutsMs, SCAN_TIMEOUTS } from './scan.mjs'
 import { captureExSbom } from './exsbom.mjs'
 import { buildReport } from './report.mjs'
-import { computeUpdateList, buildUpdateListMd } from './updatelist.mjs'
+import { computeUpdateList, buildUpdateListMd, npmLsTimeoutMs, NPM_LS_TIMEOUT_ENV } from './updatelist.mjs'
 import { SCAN_SCOPE } from './config.mjs'
 import { parseWsdOpt } from './scanOpt.mjs'
 
@@ -103,6 +103,7 @@ function serializeUpdateList(ul) {
  *
  * npm install之時限由環境變數W_NPM_INSTALL_TIMEOUT(秒，正數，至多2147483)指定，預設1200(20分鐘)，逾時即結束整個安裝子行程樹並reject含「逾時」之錯誤；值不為正數時於任何下載與寫入前reject。
  * syft、grype、osv-scanner之單次執行時限各由環境變數W_SYFT_TIMEOUT(預設3600秒)、W_GRYPE_TIMEOUT(預設1800秒，首次執行含下載漏洞資料庫)、W_OSV_SCANNER_TIMEOUT(預設600秒，osv-scanner對markdown與json各跑一次、各自計時)指定(秒，正數，至多2147483)，逾時即結束該工具之整個子行程樹並reject含「逾時」與工具名之錯誤(此時不寫出result.*)；值不為正數時於任何下載與寫入前reject。預設值依實測(1364個元件：syft暖6秒、冷81秒、本機被他程序占滿時519秒；grype冷資料庫86秒；osv-scanner每次3.5秒內)訂定，取實測最大值之5倍以上。
+ * 待更新套件清單(updateList)追引入路徑所用之npm ls(每個風險套件一次，失敗時重試一次)為非同步，單次時限由環境變數W_NPM_LS_TIMEOUT(秒，正數，至多2147483)指定，預設60，逾時即結束該npm ls之子行程樹，該套件列於「無法追出引入路徑之套件」(原因為固定詞彙，逾時不重試，不使整體失敗)；值不為正數時於任何下載與寫入前reject。
  *
  * ex-sbom之任何失敗(啟動失敗、截圖期間意外結束、分析SBOM失敗等)只作廢截圖：仍resolve 'ok'並寫出syft、grype、osv-scanner之結果，result.json之exsbom.ok為false、exsbom.error為原因(截圖期間意外結束時附ex-sbom.log之fatal error/panic及其後數行)，並刪除fdOut/pics；呼叫端以exsbom.ok判斷是否採用截圖。
  * ex-sbom v0.2.0對相依關係含循環之SBOM會無限遞迴而結束(npm常見，如es-abstract與string.prototype.trim互相依賴)：本套件上傳前於副本剔除構成循環之關係(syft原檔不動，grype與osv-scanner不受影響)，剔除者列於result.json之exsbom.removedRelationships([{ from, to, relationshipType, spdxElementId, relatedSpdxElement }]，無循環為[]，截圖失敗且尚未算出時為null)。
@@ -116,7 +117,7 @@ function serializeUpdateList(ul) {
  * @param {String} fpIn 輸入待掃描之package.json檔案路徑字串，亦可傳入含package.json之資料夾路徑字串；必須參數，非字串、空字串、純空白或含NUL字元即reject 'invalid fpIn: must be a non-empty string'(含NUL為'invalid fpIn: must not contain a NUL character')，先於任何下載、讀取、刪除與寫入
  * @param {String} fdOut 輸入輸出資料夾路徑字串，將產出test/(複製package.json全新安裝正式相依樹〔不含devDependencies〕之掃描目標)、result.json(含範圍欄位scope)、result.md、待更新套件.md與pics/*.png；掃描工具存於快取，不產出於此；必須參數，非字串、空字串、純空白或含NUL字元即reject 'invalid fdOut: must be a non-empty string'(含NUL為'invalid fdOut: must not contain a NUL character')，先於任何下載、讀取、刪除與寫入
  * @param {Object} [opt={}] 輸入選項物件，預設{}；只讀其自有屬性，undefined、null與非一般物件(陣列、字串、class實例、已撤銷之Proxy等)皆視為未給；未列於下列之鍵忽略；已移除之opt.fdTools給了(非undefined、null)即reject(掃描工具位置改以環境變數W_BIN_CACHE指定)
- * @param {String} [opt.systemName=''] 輸入報告內文中的系統名字串(單行非空白字串，去前後空白後代入)，預設''(用中立說法，不提任何系統名)
+ * @param {String} [opt.systemName=''] 輸入報告內文中的系統名字串(單行非空白字串，去前後空白後代入；含換行、控制字元〔tab除外〕、雙向覆寫與零寬等格式字元者視為未給，字元集合同wsemi maskDiagCtrl)，預設''(用中立說法，不提任何系統名)
  * @param {Object} [opt.packageNotes={}] 輸入套件說明物件，鍵為套件名、值為{ heading, body }，預設{}。body為說明內文(markdown，非空白字串，必給，缺或非預期則該筆忽略)；heading為標題行(單行非空白字串，選給，未給或非預期時覆寫沿用該套件預設標題、新增則為「【套件名 套件說明】」)
  * @param {Boolean} [opt.debug=false] 輸入是否輸出非預期選項之警告布林值，預設false
  * @param {Function} [opt.funLog=null] 輸入警告出口函數(msg, info)，預設null(用console.warn)，僅opt.debug為true時使用
@@ -169,9 +170,10 @@ async function WScanDep(fpIn, fdOut, opt) {
     // 各鍵皆為一般之鍵,非預期即改用預設、不拋錯;唯已移除之 opt.fdTools 給了即 reject(dspec V6,指向 W_BIN_CACHE)
     const { systemName, packageNotes } = parseWsdOpt(opt)
 
-    // npm install 與 syft/grype/osv-scanner 之時限先行驗證:格式錯誤於任何下載與寫入前即拋錯
+    // npm install、npm config、npm ls 與 syft/grype/osv-scanner 之時限先行驗證:格式錯誤於任何下載與寫入前即拋錯
     const installTimeoutMs = npmInstallTimeoutMs()
     const configTimeoutMs = npmConfigTimeoutMs()
+    const lsTimeoutMs = npmLsTimeoutMs()
     const scanTimeouts = scanTimeoutsMs()
 
     const log = (m) => console.log(m)
@@ -249,7 +251,8 @@ async function WScanDep(fpIn, fdOut, opt) {
 
     // 4) 檢測數據 result.json(截圖以相對路徑 ./pics)
     const picRel = (abs) => './pics/' + basename(abs)
-    const updateList = computeUpdateList(scanTarget, scan, exsbom, log)
+    log(`[update-list] 以 npm ls 追各風險套件之引入路徑(單次時限 ${lsTimeoutMs / 1000} 秒,環境變數 ${NPM_LS_TIMEOUT_ENV} 可調)...`)
+    const updateList = await computeUpdateList(scanTarget, scan, exsbom, log, { timeoutMs: lsTimeoutMs })
     const result = {
         date,
         source: pkgJson,

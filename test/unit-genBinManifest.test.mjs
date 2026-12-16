@@ -1,6 +1,8 @@
 import fs from 'fs'
 import path from 'path'
 import http from 'http'
+import cp, { spawnSync } from 'child_process'
+import { syncBuiltinESMExports } from 'module'
 import assert from 'assert'
 import fsEnsureBins from 'wsemi/src/fsEnsureBins.mjs'
 import { parseChecksums, tagUrl, tagOfUrl, genManifest, genEntry, VENDORS } from '../toolg/genBinManifest.mjs'
@@ -13,8 +15,11 @@ import { runDateChild } from './tools/runDateChild.mjs'
 describe(`toolg/genBinManifest.mjs`, function() {
     this.timeout(120000)
 
-    let port = 8983
-    let api = `http://127.0.0.1:${port}`
+    let port = 0 //夾具伺服器由作業系統配發(listen(0)), 與他套件同機並行時不互撞; 實際之埠與 api 於 before 內取得
+    let api = ''
+    //knob: 依請求網址(at)令假伺服器故障: httpStatus 為符合之請求一律回該狀態; cut 為符合之前 n 次請求只送一半本體即切斷連線(標頭載明完整長度);
+    //hang 為符合之前 n 次請求永不送完(hangAt 為 'headers' 連標頭亦不送, 否則送一半本體); body 為符合之請求回該本體(狀態 200)
+    let knob = {}
     let fdt = path.resolve('./test/_tmp/genBinManifest')
     let fdWork = path.join(fdt, 'work')
     let ver = { 'syft': '9.9.9', 'grype': '8.8.8', 'osv-scanner': '7.7.7', 'ex-sbom': '0.2.0' }
@@ -62,6 +67,25 @@ describe(`toolg/genBinManifest.mjs`, function() {
                 res.writeHead(status, { 'content-type': type, 'content-length': String(Buffer.byteLength(body)) })
                 res.end(body)
             }
+            if (knob.at && knob.at.test(req.url)) {
+                if (knob.httpStatus) {
+                    return send(knob.httpStatus, '{}')
+                }
+                if (knob.cut > 0) {
+                    knob.cut--
+                    res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' })
+                    return res.write(Buffer.alloc(500, 0x20), () => req.socket.destroy())
+                }
+                if (knob.hang > 0) {
+                    knob.hang--
+                    if (knob.hangAt === 'headers') return
+                    res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' })
+                    return res.write(Buffer.alloc(500, 0x20))
+                }
+                if (knob.body !== undefined) {
+                    return send(200, knob.body)
+                }
+            }
             let m = /^\/repos\/([^/]+\/[^/]+)\/releases\/(latest|tags\/([^/]+))$/.exec(req.url)
             if (m && world[m[1]]) {
                 let w = world[m[1]]
@@ -91,8 +115,10 @@ describe(`toolg/genBinManifest.mjs`, function() {
         })
         await new Promise((resolve, reject) => {
             server.once('error', reject)
-            server.listen(port, '127.0.0.1', resolve)
+            server.listen(0, '127.0.0.1', resolve)
         })
+        port = server.address().port
+        api = `http://127.0.0.1:${port}`
     })
 
     after(async function() {
@@ -105,9 +131,10 @@ describe(`toolg/genBinManifest.mjs`, function() {
     beforeEach(function() {
         reset()
         hits = []
+        knob = {}
     })
 
-    let gen = (o = {}) => genManifest({ pkg: 'w-scan-dep', api, workDir: fdWork, today: '2026-01-02', ...o })
+    let gen = (o = {}) => genManifest({ pkg: 'w-scan-dep', api, workDir: fdWork, today: '2026-01-02', retryDelayMs: 10, ...o })
     let shaOf = (f) => (f.extract ? f.extract.sha256 : f.sha256)
 
     it(`should parse checksums text with two spaces, binary mark, CRLF and upper-case hex, ignoring other lines (M3)`, function() {
@@ -237,6 +264,183 @@ describe(`toolg/genBinManifest.mjs`, function() {
     it(`should export genEntry returning the entry with the verification basis (M3)`, async function() {
         let r = await genEntry(VENDORS[3], { api, workDir: fdWork, today: '2026-01-02' })
         assert.strict.deepStrictEqual([r.key, r.tag, r.asset, r.checksums], ['ex-sbom', 'v0.2.0', 'ex-sbom.exe', null])
+    })
+
+    //2026-12-15: 取版本資訊與 checksums 時連線中斷(假伺服器送一半本體即切斷連線, 標頭載明完整長度)→ 自動重試(至多 3 次, 經 wsemi pmRetry), 訊息帶錯誤碼; HTTP 錯誤不重試
+    for (let [name, at] of [
+        ['release 資訊', /^\/repos\/anchore\/syft\//],
+        ['checksums 檔', /_checksums\.txt$/],
+    ]) {
+        it(`${name}傳輸中斷一次→重試後照常產生, 清單與未中斷者相同(重試一次、log 記一行含錯誤碼之訊息)`, async function() {
+            let want = (await gen({ only: ['syft'], cur: rel.manifest })).manifest
+            hits = []
+            knob = { at, cut: 1 }
+            let msgs = []
+            let r = await gen({ only: ['syft'], cur: rel.manifest, log: (m) => msgs.push(m) })
+            assert.strict.deepStrictEqual(r.manifest, want)
+            assert.strict.equal(hits.filter((u) => at.test(u)).length, 2, '該請求須恰重試一次')
+            assert.strict.equal(msgs.filter((m) => /^network error \(code [A-Z_]+\), retry 1\/2: http:\/\/127\.0\.0\.1:\d+\//.test(m)).length, 1, JSON.stringify(msgs))
+        })
+
+        it(`${name}每次皆傳輸中斷→至多 3 次後中止, 訊息帶錯誤碼(取自原錯誤之 cause)而非只有 fetch failed`, async function() {
+            knob = { at, cut: Infinity }
+            let err = await catchErr(() => gen({ only: ['syft'], cur: rel.manifest }))
+            assert.strict.ok(err instanceof Error)
+            assert.strict.match(err.message, /^network error \(code [A-Z_]+\) after 3 attempts: http:\/\/127\.0\.0\.1:\d+\//)
+            assert.strict.ok(err.message.includes(`(code ${err.cause.cause.code})`), `錯誤碼須取自原錯誤: ${err.message}`)
+            assert.strict.equal(hits.filter((u) => at.test(u)).length, 3)
+        })
+
+        it(`${name}回 HTTP 錯誤狀態→不重試, 原樣以 HTTP 狀態中止`, async function() {
+            knob = { at, httpStatus: 503 }
+            let err = await catchErr(() => gen({ only: ['syft'], cur: rel.manifest }))
+            assert.strict.ok(err instanceof Error)
+            assert.strict.match(err.message, /^HTTP 503: http:\/\/127\.0\.0\.1:\d+\//)
+            assert.strict.equal(hits.filter((u) => at.test(u)).length, 1)
+        })
+    }
+
+    //2026-12-16: 取版本資訊與 checksums 之每次請求(含讀完本體)有時限, 逾時視同連線失敗重試; 修前版無時限, 本組案逾 mocha 之時限
+    describe('單次請求之時限', function() {
+        this.timeout(20000)
+
+        afterEach(function() {
+            server.closeAllConnections() //放開仍扣住之請求(含修前版未結束者)
+        })
+
+        for (let [name, at, hangAt] of [
+            ['release 資訊(標頭已送、本體不送完)', /^\/repos\/anchore\/syft\//, 'body'],
+            ['checksums 檔(連標頭亦不回)', /_checksums\.txt$/, 'headers'],
+        ]) {
+            it(`${name}: 每次皆懸置→至多 3 次後中止, 錯誤碼 ETIMEDOUT`, async function() {
+                knob = { at, hang: Infinity, hangAt }
+                let msgs = []
+                let err = await catchErr(() => gen({ only: ['syft'], cur: rel.manifest, requestTimeoutMs: 1500, log: (m) => msgs.push(m) })) //時限須遠大於本機假伺服器之正常回應時間, 否則高負載時未扣住之請求亦逾時
+                assert.strict.ok(err instanceof Error)
+                assert.strict.match(err.message, /^network error \(code ETIMEDOUT\) after 3 attempts: http:\/\/127\.0\.0\.1:\d+\//)
+                assert.strict.equal(hits.filter((u) => at.test(u)).length, 3)
+                assert.strict.equal(msgs.filter((m) => /^network error \(code ETIMEDOUT\), retry [12]\/2: /.test(m)).length, 2, JSON.stringify(msgs))
+            })
+
+            it(`${name}: 只懸置一次→重試後照常產生, 清單與未懸置者相同`, async function() {
+                let want = (await gen({ only: ['syft'], cur: rel.manifest })).manifest
+                hits = []
+                knob = { at, hang: 1, hangAt }
+                let r = await gen({ only: ['syft'], cur: rel.manifest, requestTimeoutMs: 2000 })
+                assert.strict.deepStrictEqual(r.manifest, want)
+                assert.strict.equal(hits.filter((u) => at.test(u)).length, 2)
+            })
+        }
+
+        it('未給 requestTimeoutMs 時每次請求之時限為 60 秒', async function() {
+            let real = AbortSignal.timeout
+            let seen = []
+            AbortSignal.timeout = (ms) => {
+                seen.push(ms)
+                return real.call(AbortSignal, ms)
+            }
+            try {
+                await gen({ only: ['syft'], cur: rel.manifest })
+            }
+            finally {
+                AbortSignal.timeout = real
+            }
+            assert.strict.ok(seen.length >= 2, JSON.stringify(seen)) //release 資訊與 checksums 各至少一次
+            assert.strict.deepStrictEqual([...new Set(seen)], [60000])
+        })
+
+    })
+
+    //2026-12-16: 只有連線失敗才重試並以 network error 說明; 程式或參數錯誤(fetch 亦拋 TypeError)不重試, 訊息不回顯網址、標頭值(可能含 token)
+    for (let [name, o] of [
+        ['網址不合法', { api: 'not a url' }],
+        ['協定不支援', { api: 'ftp://127.0.0.1:1' }],
+        ['token 含換行(標頭值不合法)', { token: 'SECRET-TOKEN\nX' }],
+    ]) {
+        it(`${name}→不重試、不寫成 network error, 訊息不帶網址與 token`, async function() {
+            let msgs = []
+            let err = await catchErr(() => gen({ only: ['syft'], cur: rel.manifest, log: (m) => msgs.push(m), ...o }))
+            assert.strict.ok(err instanceof Error)
+            assert.strict.match(err.message, /^request rejected by fetch \(TypeError(, code [A-Z_]+)?\): invalid URL or header value \(check GITHUB_TOKEN\), not retried$/)
+            assert.strict.equal(err.cause, undefined, '原生錯誤之訊息可能回顯標頭值, 不附於 cause')
+            assert.strict.equal(msgs.filter((m) => m.startsWith('network error')).length, 0, JSON.stringify(msgs))
+            assert.strict.equal(hits.length, 0)
+        })
+    }
+
+    //2026-12-16: GitHub API 回非 JSON 本體時, 訊息為固定詞彙, 不帶原生 SyntaxError 之本體片段(主程式會印出訊息)
+    it('release 資訊非 JSON→以固定詞彙中止, 不帶本體片段, 不重試', async function() {
+        let at = /^\/repos\/anchore\/syft\//
+        knob = { at, body: '<html>SECRET-BODY</html>' }
+        let err = await catchErr(() => gen({ only: ['syft'], cur: rel.manifest }))
+        assert.strict.ok(err instanceof Error)
+        assert.strict.match(err.message, /^response is not valid JSON: http:\/\/127\.0\.0\.1:\d+\/repos\/anchore\/syft\/releases\/latest$/)
+        assert.strict.equal(err.cause, undefined)
+        assert.strict.equal(hits.filter((u) => at.test(u)).length, 1)
+    })
+
+    //解壓一律非同步(經 wsemi execCli): 同步之外部程式會停住事件迴圈(期間已被對方關閉之連線無從得知, 下一個請求沿用它即失敗)
+    it(`should extract the archives asynchronously: no execFileSync, spawnSync or execSync is called while generating`, async function() {
+        let names = ['execFileSync', 'spawnSync', 'execSync']
+        let bak = Object.fromEntries(names.map((k) => [k, cp[k]]))
+        let calls = []
+        for (let k of names) {
+            cp[k] = (...args) => {
+                calls.push(`${k}:${String(args[0])}`)
+                return bak[k](...args)
+            }
+        }
+        syncBuiltinESMExports()
+        try {
+            spawnSync(process.execPath, ['--version'], { windowsHide: true }) //對照: 攔截有效(以具名匯入取用者亦經攔截)
+            assert.strict.deepStrictEqual(calls, [`spawnSync:${process.execPath}`])
+            calls = []
+            let { manifest } = await gen({ only: ['syft', 'grype'], cur: rel.manifest })
+            let zipped = manifest.files.filter((f) => ['syft.exe', 'grype.exe'].includes(f.name))
+            assert.strict.equal(zipped.length, 2)
+            assert.strict.ok(zipped.every((f) => f.extract && f.extract.member === f.name), '兩項皆經壓縮檔解出成員(走過解壓路徑)')
+        }
+        finally {
+            for (let k of names) cp[k] = bak[k]
+            syncBuiltinESMExports()
+        }
+        assert.strict.deepStrictEqual(calls, [])
+    })
+
+    it(`should report a failed extraction with the exit code, not the exception of a synchronous call`, async function() {
+        let w = world['anchore/syft']
+        w.assets = w.assets.map((a) => ({ ...a, bytes: Buffer.from('not a zip archive') })) //資產內容非壓縮檔: 摘要與大小依實際位元組計算(checksums 檔同步改), 摘要與大小核對皆過、解壓失敗
+        sums['anchore/syft'].text = `${sha256(w.assets[0].bytes)}  ${w.assets[0].name}\r\n`
+        let err = await catchErr(() => gen({ only: ['syft'], cur: rel.manifest }))
+        assert.strict.ok(err instanceof Error)
+        assert.strict.match(err.message, /^syft: extract failed \(code \d+\)/, err.message)
+    })
+
+    //CLI 讀 package.json 與現有清單失敗: 訊息為固定詞彙, 不帶原生 JSON.parse 之內容片段; 先於任何連網
+    it(`CLI: an unreadable package.json or manifest is reported with fixed wording, never with a fragment of the content, before any request`, function() {
+        let frag = 'SNIPPET-XYZ-0xBEEF'
+        let run = (files) => {
+            let d = path.join(fdt, `cli-${Math.random().toString(36).slice(2)}`)
+            fs.mkdirSync(d, { recursive: true })
+            for (let [f, c] of Object.entries(files)) {
+                fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true })
+                fs.writeFileSync(path.join(d, f), c)
+            }
+            return spawnSync(process.execPath, [path.resolve('toolg/genBinManifest.mjs'), '--dry-run'], { cwd: d, encoding: 'utf8', windowsHide: true })
+        }
+        let r1 = run({ 'package.json': `{"name": "${frag}" not json` })
+        assert.strict.equal(r1.status, 1)
+        assert.strict.equal(r1.stdout.trim(), 'failed: cannot read package.json: not valid JSON')
+        let r2 = run({})
+        assert.strict.equal(r2.status, 1)
+        assert.strict.equal(r2.stdout.trim(), 'failed: cannot read package.json: read failed (ENOENT)')
+        let r3 = run({ 'package.json': '{"name":"x"}', 'bin/manifest.json': `{"files": ["${frag}"` })
+        assert.strict.equal(r3.status, 1)
+        assert.strict.equal(r3.stdout.trim(), 'failed: cannot read bin/manifest.json: not valid JSON')
+        for (let r of [r1, r2, r3]) {
+            assert.strict.ok(!r.stdout.includes(frag) && !/Unexpected|Expected|position/.test(r.stdout), r.stdout)
+        }
+        assert.strict.equal(hits.length, 0, '不連網')
     })
 
     //R-DATE-01: 未給opt.today(含''、null)時note之核對日期為執行主機本地之日曆日(YYYY-MM-DD, 年份4位補零), 每次產生清單取一次; 給了照用

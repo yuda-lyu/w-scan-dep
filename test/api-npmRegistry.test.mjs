@@ -14,7 +14,7 @@ import { scopePackages, scopeProject, scopeInstalled } from './tools/scopeFixtur
 // 2. 於呼叫端專案目錄取得 npm 之生效 registry 與 @scope:registry(專案層、使用者層、全域層、環境變數合併後者), 寫入隔離資料夾之 .npmrc
 // 3. 只帶倉庫位址類設定(不帶 include 等, 不帶認證值)
 // 4. 取得生效設定失敗(逾時、離開碼非 0、輸出非 JSON、無法啟動)時拋錯, 不退回預設, 訊息不含 npm 輸出與認證值
-//真實 npm 對本機假 registry(test/tools/fakeNpmRegistry.mjs; A 埠 8971、B 埠 8972、scope 專用 S 埠 8973), 不連外網;
+//真實 npm 對本機假 registry(test/tools/fakeNpmRegistry.mjs; A、B 與 scope 專用 S 各一, 埠由作業系統配發), 不連外網;
 //npm 快取每案獨立; 使用者層／全域設定檔以 npm_config_userconfig／globalconfig 指向本案暫存夾, 不動使用者之 ~/.npmrc
 //取得失敗各形態以替身 npm(test/tools/fakeNpm/, 置於 PATH 前端)模擬
 describe('npmRegistry: 隔離安裝沿用呼叫端專案之倉庫設定(真實 npm)', function() {
@@ -22,7 +22,7 @@ describe('npmRegistry: 隔離安裝沿用呼叫端專案之倉庫設定(真實 n
 
     let root = path.resolve('./test/_tmp/npmRegistry')
     let fakeNpmDir = path.resolve('./test/tools/fakeNpm')
-    let ports = { A: 8971, B: 8972, S: 8973 }
+    let ports = { A: 0, B: 0, S: 0 } //夾具伺服器由作業系統配發埠(listen(0)), 於 beforeEach 起伺服器後取得
     let A = null
     let B = null
     let S = null
@@ -85,9 +85,12 @@ describe('npmRegistry: 隔離安裝沿用呼叫端專案之倉庫設定(真實 n
         emptyGlobal = write(path.join(root, 'empty-global.npmrc'), '\n')
     })
     beforeEach(async function() {
-        A = await fakeNpmRegistry(ports.A, scopePackages)
-        B = await fakeNpmRegistry(ports.B, {}) //解析不到任何套件(模擬「改由別的倉庫解析而拿不到／拿到舊版」)
-        S = await fakeNpmRegistry(ports.S, { '@acme/lib': { '1.0.0': {} } })
+        A = await fakeNpmRegistry(0, scopePackages)
+        B = await fakeNpmRegistry(0, {}) //解析不到任何套件(模擬「改由別的倉庫解析而拿不到／拿到舊版」)
+        S = await fakeNpmRegistry(0, { '@acme/lib': { '1.0.0': {} } })
+        ports.A = A.port
+        ports.B = B.port
+        ports.S = S.port
     })
     afterEach(async function() {
         for (let r of [A, B, S]) if (r) await r.close()

@@ -1,6 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import { npmInstallEnv, assertDependenciesOnly, NPM_DEV_OVERRIDE_ENV } from '../src/install.mjs'
 import { withEnv } from './tools/fakeBins.mjs'
 import { danglingJunction } from './tools/danglingLink.mjs'
@@ -156,6 +157,61 @@ describe('assertDependenciesOnly (post-install scope check, fail-closed)', funct
         let lockBad = await errOf(mk({ raw: { 'package-lock.json': '{ not json' } }))
         assert.strict.ok(lockBad instanceof Error)
         assert.strict.match(lockBad.message, /package-lock\.json 非有效 JSON 而無法驗證掃描範圍/)
+    })
+
+    //2026-12-15: 錯誤訊息不得帶原生 JSON.parse 之內容片段(鎖定檔可能含內網倉庫位址、憑證等, 片段會隨對外之錯誤流出), 改固定詞彙; 鎖定檔缺(ENOENT)仍視為沒有, 讀取失敗仍帶錯誤碼
+    it('鎖定檔非有效 JSON: 訊息為固定詞彙, 不含原生 JSON.parse 之內容片段(隱藏鎖定檔與 package-lock.json 各一案)', async function() {
+        let frag = 'SNIPPET-XYZ-0xBEEF'
+        for (let f of ['node_modules/.package-lock.json', 'package-lock.json']) {
+            let bad = `{"registry":"https://user:${frag}@registry.invalid/","x": not json`
+            let d = mk({ raw: { [f]: bad } })
+            let err = await errOf(d)
+            assert.strict.ok(err instanceof Error, f)
+            assert.strict.ok(!err.message.includes(frag) && !err.message.includes('registry.invalid'), `${f}: ${err.message}`)
+            assert.strict.ok(!/Unexpected|Expected|position|column|JSON\.parse/i.test(err.message), `${f}: ${err.message}`)
+            assert.strict.equal(err.message, `安裝後 ${path.join(d, f)} 非有效 JSON 而無法驗證掃描範圍,不輸出 scope: 'dependencies'`)
+        }
+    })
+
+    it('鎖定檔為空檔或截斷之文字: 同為非有效 JSON 之固定詞彙(不因片段為空而改變)', async function() {
+        for (let c of ['', '   ', '{"packages": {', '[1,2', 'null x']) {
+            let d = mk({ raw: { 'package-lock.json': c } })
+            let err = await errOf(d)
+            assert.strict.ok(err instanceof Error, JSON.stringify(c))
+            assert.strict.match(err.message, /package-lock\.json 非有效 JSON 而無法驗證掃描範圍,不輸出 scope: 'dependencies'$/, JSON.stringify(c))
+        }
+    })
+
+    //讀取失敗(非 ENOENT)帶錯誤碼, 與改前一致: 鎖定檔位置被資料夾佔用 → EISDIR
+    it('鎖定檔之位置為資料夾(讀取失敗而非不存在): 拋錯並帶錯誤碼, 不當作沒有鎖定檔', async function() {
+        let d = mk({ dirs: ['package-lock.json'] })
+        let err = await errOf(d)
+        assert.strict.ok(err instanceof Error)
+        assert.strict.equal(err.message, `安裝後無法讀取 ${path.join(d, 'package-lock.json')} 以驗證掃描範圍(EISDIR),不輸出 scope: 'dependencies'`)
+    })
+
+    //讀取前即無效之路徑(含 NUL): wsemi fsReadJson 之失敗為「無 code 之說明字串」(非 Error), 為訊息後援之唯一可達路徑;
+    //訊息須取該說明本身(不得變成 undefined、true、false, 也不得被當作沒有鎖定檔而放行)
+    it('cwd 含 NUL 字元(讀取前即無效, 失敗為無錯誤碼之說明字串): 拋錯並帶 fsReadJson 之說明, 不當作沒有鎖定檔', async function() {
+        let d = `${mk()}${String.fromCharCode(0)}x`
+        let p = path.join(d, 'node_modules', '.package-lock.json')
+        let why = fsReadJson(p).error
+        assert.strict.ok(typeof why === 'string' && why.length > 8, '前提: fsReadJson 對含 NUL 之路徑回無 code 之說明字串(後援之唯一可達路徑)')
+        let err = await errOf(d)
+        assert.strict.ok(err instanceof Error)
+        assert.strict.equal(err.message, `安裝後無法讀取 ${p} 以驗證掃描範圍(${why}),不輸出 scope: 'dependencies'`)
+    })
+
+    //鎖定檔缺(ENOENT)回 null, 視為沒有(零相依之專案不建鎖定檔與 node_modules); 與上列兩案成對, 證明三種結果(缺、壞、讀不到)各走各的
+    it('鎖定檔不存在(ENOENT)視為沒有而非錯誤', async function() {
+        assert.strict.equal(await errOf(mk()), null)
+    })
+
+    //有效 JSON 不受影響; 前導 BOM(Windows 工具寫出者)照常解析(改前 JSON.parse 遇 BOM 為非有效 JSON)
+    it('鎖定檔帶前導 BOM 之有效 JSON 照常解析', async function() {
+        let body = JSON.stringify({ name: 'x', lockfileVersion: 3, packages: { '': { name: 'x' }, 'node_modules/prod-mid': {} } })
+        let d = mk({ dirs: ['node_modules/prod-mid'], raw: { 'package-lock.json': `${String.fromCharCode(0xfeff)}${body}` } })
+        assert.strict.equal(await errOf(d), null)
     })
 
     //訊息只列前 5 個, 其餘以總數表示(大型專案之錯誤訊息不灌爆)

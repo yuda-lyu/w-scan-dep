@@ -4,6 +4,7 @@ import fs from 'fs'
 import path from 'path'
 import { parseNetstat, parseExcluded, pickPort, classifyExSbomLog, breakDependencyCycles, exitReasonFromLog, cleanStaleWork, portListeners, ownsPort } from '../src/exsbom.mjs'
 import * as exsbom from '../src/exsbom.mjs' //sd777 新增之具名匯出(ownsPortRetry)以命名空間取用:修前版無此匯出時為斷言失敗(TypeError),不使整檔載入失敗
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import { holdDir } from './tools/holdDir.mjs'
 import { row, ns, ps, ok, err, fakeExec, seqExec } from './tools/portExecKit.mjs'
 
@@ -499,6 +500,23 @@ describe('exsbom portListeners 與 ownsPort(身分確認)', function() {
         assert.strict.deepEqual(calls, ['netstat', 'powershell'])
     })
 
+    //2026-12-15: portListeners 改以 returnDetail 取失敗訊息與 PID; 該選項與 useBoth 一樣不可被呼叫端之 opt 蓋掉
+    it('returnDetail 不可被呼叫端之 opt 蓋掉(回傳仍為 PID 陣列; 失敗仍拋錯而非回傳物件)', function() {
+        let r = portListeners(PORT, { returnDetail: false, exec: fakeExec({ netstat: ok(ns([mine()])), powershell: ok(ps([psMine])) }) })
+        assert.strict.ok(Array.isArray(r), '回傳應為 PID 陣列')
+        assert.strict.deepEqual(r, [ME])
+        let r2 = portListeners(PORT, { returnDetail: 'no', exec: fakeExec({ netstat: ok(ns([])), powershell: ok(ps([])) }) })
+        assert.strict.deepEqual(r2, [])
+        assert.throws(() => portListeners(PORT, { returnDetail: false, exec: fakeExec({ netstat: err('ENOENT'), powershell: err('ENOENT') }) }), /^Error: 查詢埠 8080 之監聽者失敗:.*netstat error\[ENOENT\]/)
+    })
+
+    //呼叫端之 opt.onTrace 不採用(訊息取自明細, 不依賴觀察回調): 給了亦不影響結果與訊息
+    it('呼叫端之 opt.onTrace 不影響結果與失敗訊息', function() {
+        let evs = []
+        assert.strict.deepEqual(portListeners(PORT, { onTrace: (e) => evs.push(e), exec: fakeExec({ netstat: ok(ns([mine()])), powershell: ok(ps([psMine])) }) }), [ME])
+        assert.throws(() => portListeners(PORT, { onTrace: () => {}, exec: fakeExec({ netstat: ok(ns([])), powershell: err('ETIMEDOUT') }) }), /查詢埠 8080 之監聽者失敗:.*powershell timeout/)
+    })
+
     //規格(維持「查詢失敗即拋錯」): 失敗不得以空集合或部分結果代替
     describe('查詢失敗即拋錯(含失敗原因),不以空集合代替', function() {
         let FAILS = [
@@ -587,6 +605,38 @@ describe('exsbom portListeners 與 ownsPort(身分確認)', function() {
             assert.strict.deepEqual(calls, ['netstat', 'powershell'])
         })
 
+        it('opt.tries 為 2 或 5: 查 2 輪或 5 輪, 訊息之輪數為實際查詢輪數', async function() {
+            for (let tries of [2, 5]) {
+                let calls = []
+                await assert.rejects(exsbom.ownsPortRetry(PORT, ME, { tries, retryMs: 0, exec: seqExec({ netstat: err('ENOENT'), powershell: err('ENOENT') }, calls) }), new RegExp(`共查詢 ${tries} 次皆失敗\\)$`))
+                assert.strict.strictEqual(calls.length, tries * 2, `tries ${tries}`)
+            }
+        })
+
+        //2026-12-15: 重試改用 wsemi pmRetry。tries 非正整數(0、負數、小數、非數字、null)依 pmRetry 視為未給而用預設 3 輪(原為 for 迴圈: 0 或負數一輪都不查而於組訊息時拋 TypeError, 小數依 <= 比較)
+        it('opt.tries 無效(0、負數、小數、非數字、null、NaN): 用預設 3 輪, 仍以含輪數之 Error 拒絕(不拋 TypeError)', async function() {
+            for (let tries of [0, -1, 2.5, 'x', null, NaN]) {
+                let calls = []
+                await assert.rejects(exsbom.ownsPortRetry(PORT, ME, { tries, retryMs: 0, exec: seqExec({ netstat: err('ENOENT'), powershell: err('ENOENT') }, calls) }), (e) => {
+                    assert.strict.ok(e instanceof Error && !(e instanceof TypeError), String(tries))
+                    assert.strict.match(e.message, /共查詢 3 次皆失敗\)$/, String(tries))
+                    return true
+                })
+                assert.strict.strictEqual(calls.length, 6, `tries ${String(tries)}`)
+            }
+        })
+
+        //注入之執行函數同步拋錯與回傳失敗結果同一處置(皆為失敗之一輪, 有界重試); 「最後一輪失敗後不再等待」由下列假時鐘案釘住
+        it('注入之執行函數同步拋錯: 同為失敗之一輪, 查滿輪數後拒絕', async function() {
+            let n = 0
+            let boom = () => {
+                n++
+                throw new Error('boom')
+            }
+            await assert.rejects(exsbom.ownsPortRetry(PORT, ME, { tries: 2, retryMs: 0, exec: boom }), /查詢埠 8080 之監聽者失敗:.*boom.*共查詢 2 次皆失敗\)$/)
+            assert.strict.ok(n >= 2 && n % 2 === 0, `exec 呼叫次數 ${n}(每輪 netstat 與 powershell 各至多一次)`)
+        })
+
         //時間本身是規格者用假時鐘(node:test mock.timers,只置換 setTimeout;mocha 之逾時計時器於載入時已取用原函數,不受影響),不以真實延時同步:
         //未到期不進下一輪,到期才進(給負載回落之時間)
         it('兩次查詢之間等待 retryMs(假時鐘:差 1 毫秒未到期不進下一輪,到期才進)', async function() {
@@ -617,4 +667,60 @@ describe('exsbom portListeners 與 ownsPort(身分確認)', function() {
         })
     })
 
+})
+
+
+//2026-12-15(mutcheck 補案, sd1221 exsbom M040~M050): captureExSbom 讀不到或解析不了 SBOM 時於啟動 ex-sbom 前即以固定詞彙之訊息拒絕(經 wsemi fsReadJson)。
+//不依賴真實 ex-sbom 執行檔: 候選埠經注入之 snapshot 全被占用——若讀取失敗未拋錯而往下走,即以「無可用之埠」拒絕(訊息不同而轉紅),不會真的起行程
+describe('exsbom captureExSbom 讀取 SBOM 失敗之訊息', function() {
+    this.timeout(60000)
+
+    let root = path.resolve('./test/_tmp/exsbomSbomRead')
+    let work = path.join(root, 'work')
+    let pics = path.join(root, 'pics')
+    let busy = new Map([[18080, new Set([4321])]])
+    let capture = (spdx, logs) => exsbom.captureExSbom(process.execPath, spdx, pics, (m) => logs.push(m), { workRoot: work, snapshot: () => busy, first: 18080, last: 18080 })
+
+    before(function() {
+        fs.rmSync(root, { recursive: true, force: true })
+        fs.mkdirSync(root, { recursive: true })
+    })
+
+    after(function() {
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    })
+
+    it('非有效 JSON: 固定詞彙「非有效 JSON」, 不含檔案內容之片段, 且未走到啟動 ex-sbom', async function() {
+        let frag = 'SNIPPET-QRS-0xCAFE'
+        let p = path.join(root, 'bad.spdx.json')
+        fs.writeFileSync(p, `{"externalRef":"https://user:${frag}@registry.invalid/", not json`)
+        let logs = []
+        let err = await capture(p, logs).then(() => null, (e) => e)
+        assert.strict.ok(err instanceof Error)
+        assert.strict.strictEqual(err.message, `無法讀取或解析 SBOM(${p}):非有效 JSON`)
+        assert.strict.ok(!err.message.includes(frag), err.message)
+        assert.strict.ok(!logs.some((m) => m.includes('啟動服務')), logs.join('\n'))
+    })
+
+    it('讀取失敗帶錯誤碼(路徑為資料夾 EISDIR、不存在 ENOENT)', async function() {
+        let dirAsFile = path.join(root, 'dirAsFile.spdx.json')
+        fs.mkdirSync(dirAsFile)
+        let e1 = await capture(dirAsFile, []).then(() => null, (e) => e)
+        assert.strict.ok(e1 instanceof Error)
+        assert.strict.strictEqual(e1.message, `無法讀取或解析 SBOM(${dirAsFile}):讀取失敗(EISDIR)`)
+        let missing = path.join(root, 'missing.spdx.json')
+        let e2 = await capture(missing, []).then(() => null, (e) => e)
+        assert.strict.ok(e2 instanceof Error)
+        assert.strict.strictEqual(e2.message, `無法讀取或解析 SBOM(${missing}):讀取失敗(ENOENT)`)
+    })
+
+    //路徑含 NUL 字元於讀取前即無效: wsemi fsReadJson 之失敗為無錯誤碼之說明字串(非 Error 物件),訊息取該說明(「錯誤碼、說明、錯誤本身」依序之後備鏈之末兩段)
+    it('路徑含 NUL 字元(讀取前即無效, 失敗為無錯誤碼之說明字串): 訊息取 fsReadJson 之說明', async function() {
+        let p = `${path.join(root, 'nul')}${String.fromCharCode(0)}x.spdx.json`
+        let why = fsReadJson(p).error
+        assert.strict.ok(typeof why === 'string' && why.length > 8, `前提: fsReadJson 對含 NUL 之路徑回無錯誤碼之說明字串: ${String(why)}`)
+        let err = await capture(p, []).then(() => null, (e) => e)
+        assert.strict.ok(err instanceof Error)
+        assert.strict.strictEqual(err.message, `無法讀取或解析 SBOM(${p}):讀取失敗(${why})`)
+    })
 })
