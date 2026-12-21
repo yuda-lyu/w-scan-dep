@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
 import { spawn } from 'child_process'
-import execProcessKillPidSync from 'wsemi/src/execProcessKillPidSync.mjs'
+import execProcessKillPid from 'wsemi/src/execProcessKillPid.mjs'
 import { pidAlive, waitFor } from './tools/taskkillHijack.mjs'
 
 
@@ -47,7 +47,7 @@ describe('computeUpdateList: single time limit of npm ls (real processes, fake n
         })
         let wall = setTimeout(() => {
             killedByWall = true
-            execProcessKillPidSync(child.pid, { timeout: 15000 })
+            execProcessKillPid(child.pid, { timeout: 15000, returnDetail: true, useSync: true })
         }, wallMs)
         child.on('error', reject)
         child.on('close', (code) => {

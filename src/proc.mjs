@@ -5,7 +5,7 @@
 // (2026-12-15 修正:殺樹改用 wsemi execProcessKillPidSync〔1.9.114 起以 System32 絕對路徑起 taskkill,不經 PATH 尋找〕,不再自寫 spawnSync;
 //  離開碼 128〔已不存在〕之判讀改取明細之 notFound。)
 import { spawn } from 'node:child_process'
-import execProcessKillPidSync from 'wsemi/src/execProcessKillPidSync.mjs'
+import execProcessKillPid from 'wsemi/src/execProcessKillPid.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import pmTimeout from 'wsemi/src/pmTimeout.mjs'
 
@@ -42,11 +42,16 @@ export function within(p, ms) {
 
 // 結束 pid 與其父子鏈上之子孫行程(taskkill /T 依呼叫當下之父 PID 關係追樹:中間之父行程已先結束者,其下之子孫已脫離父子鏈,追不到);
 // taskkill 失敗(含逾時、無法啟動、行程已不存在)時至少結束 pid 本身(child.kill(),對已結束者無害)。
-// 回傳 wsemi execProcessKillPidSync 之明細 { ok, pid, code, notFound, timedOut, msg }:code 為 taskkill 之離開碼(成功 0;逾時或無法啟動為 null),
-// notFound 為離開碼 128(行程已不存在)。pid 無效(wsemi 回 false,不殺任何行程)時回傳 { ok: false, pid: null, code: null, notFound: false, timedOut: false, msg }
+// 回傳 wsemi execProcessKillPid(useSync)之明細 { ok, pid, code, notFound, timedOut, msg }:code 為 taskkill 之離開碼(成功 0;逾時或無法啟動為 null),
+// notFound 為離開碼 128(行程已不存在)。pid 無效(wsemi 拋錯,不殺任何行程)時回傳 { ok: false, pid: null, code: null, notFound: false, timedOut: false, msg }
 export function killTree(pid, child) {
-    const d = execProcessKillPidSync(pid, { timeout: KILL_CMD_MS, returnDetail: true })
-    const r = d || { ok: false, pid: null, code: null, notFound: false, timedOut: false, msg: 'invalid pid' }
+    let r
+    try {
+        r = execProcessKillPid(pid, { timeout: KILL_CMD_MS, returnDetail: true, useSync: true })
+    }
+    catch { // returnDetail 下只有 pid 無效會拋錯
+        r = { ok: false, pid: null, code: null, notFound: false, timedOut: false, msg: 'invalid pid' }
+    }
     if (!r.ok && child) child.kill()
     return r
 }

@@ -22,8 +22,8 @@ import { mkdir, rm, mkdtemp, readdir, rmdir, readFile, writeFile, open } from 'n
 import { spawn, spawnSync } from 'node:child_process'
 import { join, basename } from 'node:path'
 import wpw from 'w-playwright'
-import execProcessPortPidsSync from 'wsemi/src/execProcessPortPidsSync.mjs'
-import execProcessKillPidSync from 'wsemi/src/execProcessKillPidSync.mjs'
+import execProcessPortPids from 'wsemi/src/execProcessPortPids.mjs'
+import execProcessKillPid from 'wsemi/src/execProcessKillPid.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import pmRetry from 'wsemi/src/pmRetry.mjs'
 import delay from 'wsemi/src/delay.mjs'
@@ -249,13 +249,13 @@ async function waitExit(st, ms) {
     return st.exited
 }
 
-// 結束本次子程序及其子孫(樹狀):先以 wsemi execProcessKillPidSync(Windows 以 System32 絕對路徑之 taskkill /T /F)依 PID 殺整棵樹(須在父行程仍在時才殺得到其子孫;
+// 結束本次子程序及其子孫(樹狀):先以 wsemi execProcessKillPid(useSync;Windows 以 System32 絕對路徑之 taskkill /T /F)依 PID 殺整棵樹(須在父行程仍在時才殺得到其子孫;
 // child.kill() 只終止該行程,其再起之子孫不被波及)。本次子程序尚未結束(st.exited 為 false)且 child 之 handle 仍開著,Windows 不會把該 PID 重用給他行程,故依 PID 殺樹安全。
 // 殺樹之結果不採信(不論成敗):其後一律以 waitExit 觀察行程是否真的結束,未結束才以 handle 終止;回傳是否已結束
 async function stopChild(ex) {
     const { child, st } = ex
     if (st.exited || !child.pid) return true
-    execProcessKillPidSync(child.pid, { timeout: 15000 })
+    execProcessKillPid(child.pid, { timeout: 15000, returnDetail: true, useSync: true }) // returnDetail:殺不掉時回明細而不拋錯,使下方之觀察與後援照常進行
     if (await waitExit(st, 5000)) return true
     child.kill()
     if (await waitExit(st, 5000)) return true
@@ -263,11 +263,11 @@ async function stopChild(ex) {
     return false
 }
 
-// 查詢監聽某埠之 PID 陣列(數字):wsemi execProcessPortPidsSync,useBoth 為 true(Windows 之 netstat 與 Get-NetTCPConnection 取聯集)。
+// 查詢監聽某埠之 PID 陣列(數字):wsemi execProcessPortPids(useSync),useBoth 為 true(Windows 之 netstat 與 Get-NetTCPConnection 取聯集)。
 // 本機(Windows 11 26300 + KB5127936)之 TCP 狀態值錯誤,netstat 會整列漏列新起之監聽、對外連線反列 LISTENING,故身分確認不自行解析 netstat;
 // netstat 有列出時預設不再查 PowerShell,可能只得部分監聽者(如漏列同埠並存之 127.0.0.1 服務),故一律 useBoth。
-// 查詢失敗即拋錯(空陣列才是「已確認無人」,不可把失敗當成沒人占用);訊息取自 wsemi 之 settle 事件。
-// opt 供測試注入 { exec, platform, timeout }(exec 為 spawnSync 形,見 wsemi execProcessPortPidsSync);每個子指令之逾時預設 QUERY_TIMEOUT_MS。同步呼叫,Windows 下每次約 1 秒(阻塞事件迴圈)
+// 查詢失敗即拋錯(空陣列才是「已確認無人」,不可把失敗當成沒人占用);訊息取自明細之 msg,埠號不合法者取自拋出之 Error。
+// opt 供測試注入 { exec, platform, timeout }(exec 為 spawnSync 形,見 wsemi execProcessPortPids);每個子指令之逾時預設 QUERY_TIMEOUT_MS。同步呼叫,Windows 下每次約 1 秒(阻塞事件迴圈)
 //
 // 何以仍須 PowerShell(netstat 已查到 PID 時不能只靠它):本機 TCP 表之狀態值錯誤使 netstat 整列漏列新起之監聽,且是逐 socket 持續漏列(見上);
 // netstat 只列出本次子程序、不代表同埠並存之他服務(只綁 127.0.0.1 者,連線會優先連到它)也被列出。故 netstat 之結果只是部分,須與 PowerShell(作業系統 API)取聯集。
@@ -275,18 +275,21 @@ async function stopChild(ex) {
 // 一律拋錯;暫時性之失敗(高負載下 PowerShell 5.1 啟動逾時)由 ownsPortRetry 有界重試,重試用盡才拋錯。
 export function portListeners(port, opt = {}) {
     // useBoth、returnDetail 置於 ...opt 之後:呼叫端之 opt 不得覆蓋(身分確認一律取聯集,且失敗與「已確認無人」靠明細之 ok 區分)。
-    // returnDetail 下之失敗訊息取自明細之 msg;唯埠號不合法(回 null)時明細不存在,其訊息只經 onTrace 之 settle 事件提供,故另取之
-    let msgNull = ''
-    const d = execProcessPortPidsSync(port, {
-        timeout: QUERY_TIMEOUT_MS,
-        ...opt,
-        useBoth: true,
-        returnDetail: true,
-        onTrace: (e) => {
-            if (e.type === 'settle') msgNull = e.msg
-        },
-    })
-    if (d === null) throw new Error(`查詢埠 ${port} 之監聽者失敗:${msgNull}`)
+    // useSync 同理:漏給即得 Promise(真值),會被當成查詢成功。
+    // returnDetail 下之查詢失敗取自明細之 msg;唯埠號不合法者拋錯,於此改為同一格式之訊息
+    let d
+    try {
+        d = execProcessPortPids(port, {
+            timeout: QUERY_TIMEOUT_MS,
+            ...opt,
+            useBoth: true,
+            returnDetail: true,
+            useSync: true,
+        })
+    }
+    catch (err) {
+        throw new Error(`查詢埠 ${port} 之監聽者失敗:${err.message}`)
+    }
     if (!d.ok) throw new Error(`查詢埠 ${port} 之監聽者失敗:${d.msg}`)
     return d.pids
 }
