@@ -99,7 +99,7 @@ test()
 
 > Windows 防火牆：ex-sbom 執行時監聽全部網路介面，防火牆對每個新的執行檔路徑會詢問一次是否允許存取(改埠不會再詢問)。選「取消」即可，掃描只經本機連線、不受影響；選「允許」則掃描期間 ex-sbom 對網路開放。執行檔存於快取(見下節)，路徑隨 ex-sbom 版本(SHA-256)而定，同一版本只在第一次詢問；多個專案共用同一快取(`W_BIN_CACHE`)時亦只問一次。
 
-> 僅支援 Windows：掃描工具（syft / grype / osv-scanner / ex-sbom）為 Windows 版執行檔。
+> 僅支援 Windows：掃描工具（syft / grype / osv-scanner / ex-sbom）為 Windows 版執行檔。其他作業系統可安裝與 `import`，執行掃描時以 `operating system is not windows` 拒絕，不下載工具、不更動 `fdOut`。
 
 ## 用法
 

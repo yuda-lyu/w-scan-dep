@@ -176,6 +176,11 @@ async function WScanDep(fpIn, fdOut, opt) {
     const lsTimeoutMs = npmLsTimeoutMs()
     const scanTimeouts = scanTimeoutsMs()
 
+    // 僅支援 Windows(掃描工具皆為 Windows 執行檔):先於任何下載、讀取、刪除與寫入檢查;預先取得執行檔之 WScanDep.ensureBins 不受此限
+    if (process.platform !== 'win32') {
+        throw new Error('operating system is not windows')
+    }
+
     const log = (m) => console.log(m)
     // 報告日期:執行主機本地之日曆日 'YYYY-MM-DD'(R-DATE-01)
     const date = nowDay2str()

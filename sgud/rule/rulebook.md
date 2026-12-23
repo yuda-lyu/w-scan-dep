@@ -1020,3 +1020,12 @@ Grep `fetch\(` 於 `toolg/genBinManifest.mjs`(預期:`request` 一處,經 `pmRet
 | 其他 | `test/unit-*`、`test/api-*`(除 `api-scanScope`) | 否——惟 `test/unit-runOsv.test.mjs` 之真 osv-scanner 案經 `ensureTestBins` 取執行檔:快取未備妥會下載、未設 `W_BIN_OFFLINE=1` 時仍連 GitHub 取主幹清單 |
 
 不連網可跑之 `test/WScanDep.test.mjs` 案:`--grep "opt.fdTools 已移除|SBOM 無法解析|候選埠全被占用|執行檔無法啟動"`.離線跑法:`W_BIN_OFFLINE=1`(快取須已備妥)＋代理環境變數指向本機未開之埠(原生執行檔)＋以預載模組拒絕 node 之非迴圈連線與查名.
+
+## R-NOTWIN-01 非 Windows 之拒絕(2026-12-23)
+
+- **規則**:本套件之執行檔皆為 Windows 版;實際執行之入口於取得執行檔(下載)、刪除、寫檔之前檢查 `process.platform`,非 `win32` 即以固定訊息 `operating system is not windows` 拒絕(與 w-ffmpeg、w-html2docx 相同).`import` 不拋錯;`ensureBins`(預先取得執行檔)不受限,供於他機備妥離線鏡像;無效參數之訊息優先.
+- **站點**(全集):`src/WScanDep.mjs` 之主函數.
+- **why**:於 Linux 安裝本套件而未用到該功能者不受影響;用到時若不檢查,會先下載 Windows 執行檔再以系統錯誤(`spawn EACCES`)失敗,看不出原因.
+- **盤點**:`git grep -nE "ensureBins\(|ensureTools\(" -- src`,每個會接著執行該檔之呼叫端,其前須有平台檢查.
+- **測試**:`test/unit-notWindows.test.mjs`(改寫 `process.platform`、離線且空快取;拿掉檢查即轉紅).
+
