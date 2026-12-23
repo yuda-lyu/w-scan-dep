@@ -1,6 +1,10 @@
 import assert from 'assert'
 import { mock } from 'node:test'
 import fs from 'fs'
+import os from 'os'
+import crypto from 'crypto'
+import { once } from 'events'
+import { spawn } from 'child_process'
 import path from 'path'
 import { parseNetstat, parseExcluded, pickPort, classifyExSbomLog, breakDependencyCycles, exitReasonFromLog, cleanStaleWork, portListeners, ownsPort } from '../src/exsbom.mjs'
 import * as exsbom from '../src/exsbom.mjs' //sd777 新增之具名匯出(ownsPortRetry)以命名空間取用:修前版無此匯出時為斷言失敗(TypeError),不使整檔載入失敗
@@ -376,6 +380,70 @@ describe('exsbom cleanStaleWork', function() {
             assert.strict.ok(fs.existsSync(path.join(alive, 'x.txt')), '建立者仍存在者不動')
         })
     }
+
+    //主機識別: 與被測檔各自由主機名稱算出
+    let tagOf = (name) => crypto.createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0, 6)
+    let mk = (name, bornMs) => {
+        let d = path.join(root, name)
+        fs.mkdirSync(d, { recursive: true })
+        fs.writeFileSync(path.join(d, 'x.txt'), 'x')
+        return d
+    }
+
+    it('名稱含主機識別: 本主機而建立者已不存在者清除; 他主機者不論其 PID 於本機存在與否皆不動', async function() {
+        let dead = deadPid()
+        let mine = mk(`${dead}-${tagOf(os.hostname())}-abcdef`)
+        let other = mk(`${dead}-${tagOf('another-host.invalid')}-abcdef`)
+        await cleanStaleWork(root, () => {})
+        assert.strict.ok(!fs.existsSync(mine))
+        assert.strict.ok(fs.existsSync(path.join(other, 'x.txt')))
+    })
+
+    it('PID 已由他行程重用(現有同號行程啟動於子夾建立之後)者清除; 啟動於其前、差距在餘裕內、查不到啟動時刻、查詢失敗者皆不動; 行程清單至多查一次', async function() {
+        let kid = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })
+        try {
+            await once(kid, 'spawn')
+            let run = async (startOf) => {
+                fs.rmSync(root, { recursive: true, force: true })
+                let ds = ['abcdef', 'ghijkl'].map((s) => mk(`${kid.pid}-${tagOf(os.hostname())}-${s}`))
+                let born = fs.statSync(ds[0]).birthtimeMs
+                let n = 0
+                await cleanStaleWork(root, () => {}, {
+                    listProcess: async () => {
+                        n++
+                        return startOf(born)
+                    },
+                })
+                return { kept: ds.map((d) => fs.existsSync(d)), n }
+            }
+            let at = (dt) => (born) => [{ pid: kid.pid, startMs: born + dt }]
+            assert.strict.deepStrictEqual(await run(at(60000)), { kept: [false, false], n: 1 })
+            assert.strict.deepStrictEqual(await run(at(-60000)), { kept: [true, true], n: 1 })
+            assert.strict.deepStrictEqual(await run(at(1000)), { kept: [true, true], n: 1 })
+            assert.strict.deepStrictEqual(await run(() => [{ pid: kid.pid, startMs: null }]), { kept: [true, true], n: 1 })
+            assert.strict.deepStrictEqual(await run(() => {
+                throw new Error('query failed')
+            }), { kept: [true, true], n: 1 })
+        }
+        finally {
+            kid.kill()
+            await once(kid, 'exit').catch(() => {})
+        }
+    })
+
+    it('沒有同號之他行程存在時不查行程清單', async function() {
+        mk(`${deadPid()}-abcdef`)
+        mk(`${process.pid}-${tagOf(os.hostname())}-mnopqr`)
+        let n = 0
+        await cleanStaleWork(root, () => {}, {
+            listProcess: async () => {
+                n++
+                return []
+            },
+        })
+        assert.strict.strictEqual(n, 0)
+        assert.strict.deepStrictEqual(fs.readdirSync(root), [`${process.pid}-${tagOf(os.hostname())}-mnopqr`])
+    })
 
     it('工作目錄根不存在時直接返回', async function() {
         await cleanStaleWork(path.join(root, 'not-exist'), () => {})

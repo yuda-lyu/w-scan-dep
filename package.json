@@ -1,11 +1,11 @@
 {
   "name": "w-scan-dep",
-  "version": "1.0.92",
+  "version": "1.0.93",
   "description": "以syft與grype等掃描依賴套件漏洞之工具",
   "main": "dist/w-scan-dep.umd.js",
   "dependencies": {
     "w-playwright": "^1.0.17",
-    "wsemi": "^1.9.124"
+    "wsemi": "^1.9.125"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.42"

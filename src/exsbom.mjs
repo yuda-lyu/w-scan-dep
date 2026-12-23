@@ -18,8 +18,10 @@
 //  2) 結束後之釋放確認不再起 PowerShell(改 netstat,只影響 log 訊息);
 //  3) stopChild 先以 taskkill /F /T 樹狀結束本次子程序及其子孫。)
 // (2026-12-15 修正:ownsPortRetry 改用 wsemi pmRetry,portListeners 改用 returnDetail,stopChild 之殺樹改用 wsemi execProcessKillPidSync。)
-import { mkdir, rm, mkdtemp, readdir, rmdir, readFile, writeFile, open } from 'node:fs/promises'
+import { mkdir, rm, mkdtemp, readdir, rmdir, readFile, writeFile, open, stat } from 'node:fs/promises'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { hostname } from 'node:os'
 import { join, basename } from 'node:path'
 import wpw from 'w-playwright'
 import execProcessPortPids from 'wsemi/src/execProcessPortPids.mjs'
@@ -29,11 +31,17 @@ import pmRetry from 'wsemi/src/pmRetry.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
 import isPidAlive from 'wsemi/src/isPidAlive.mjs'
+import execProcessList from 'wsemi/src/execProcessList.mjs'
 import { SHOTS_DIR, EXSBOM_PORT_FIRST, EXSBOM_PORT_LAST } from './config.mjs'
 
 const SYS32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
 const TITLE_RE = /<title>\s*ex-sbom\s*<\/title>/i
-const SUB_RE = /^(\d+)-[A-Za-z0-9]{6}$/ // 本次專用子夾:<pid>-<mkdtemp 6 碼>
+// 本次專用子夾:<pid>-<主機識別 6 碼>-<mkdtemp 6 碼>;主機識別為主機名稱雜湊之前 6 碼,使 fdOut 位於多台主機共用之磁碟時不誤刪他主機使用中者。
+// 1.0.92 以前之名稱為 <pid>-<mkdtemp 6 碼>(無主機識別),其殘留仍照舊清除
+const SUB_RE = /^(\d+)-(?:([0-9a-f]{6})-)?[A-Za-z0-9]{6}$/
+const HOST_TAG = createHash('sha256').update(hostname().toLowerCase()).digest('hex').slice(0, 6)
+// 子夾之建立時刻早於現有同號行程之啟動時刻逾此值,才判為 PID 已由他行程重用(兩個時刻之來源不同,留餘裕)
+const PID_REUSE_MS = 5000
 const MAX_ATTEMPTS = 5
 const READY_MS = 90000 // 每次嘗試之就緒期限(牆鐘)
 // 埠之監聽者之身分確認(portListeners):wsemi 每個子指令(netstat、powershell)之逾時預設 10 秒,高負載下 PowerShell 5.1 之啟動可逾時,
@@ -410,9 +418,36 @@ export async function startExSbom(exe, cwd, log = console.log, opt = {}) {
     throw new Error(`ex-sbom 連續 ${MAX_ATTEMPTS} 次啟動失敗:\n${fails.join('\n')}`)
 }
 
-// 清除前次殘留之工作子夾:只清名稱符合樣式、且建立它的程序已不存在者(進行中之他掃描不動)
-// (匯出供測試;被占用而刪不掉者記警告並略過)
-export async function cleanStaleWork(workRoot, log) {
+// 建立者(pid)是否仍在使用該子夾:行程不存在即否;同號行程存在而啟動於子夾建立之後者,為 PID 重用,亦否。
+// 查不到行程清單、啟動時刻或建立時刻者保守視為仍在使用。listProcess 每次清除至多查一次(僅於有此需要時)
+async function isWorkInUse(fd, pid, getStartMs) {
+    // wsemi isPidAlive:無效 PID(0、超出範圍)不探測而回 false;只有「無此行程」判為不在,其餘錯誤保守視為仍在
+    if (!isPidAlive(pid)) return false
+    const startMs = await getStartMs(pid)
+    if (!Number.isFinite(startMs)) return true
+    let bornMs = 0
+    try {
+        bornMs = (await stat(fd)).birthtimeMs
+    }
+    catch {
+        return true
+    }
+    return !(bornMs > 0 && startMs - bornMs > PID_REUSE_MS)
+}
+
+// 清除前次殘留之工作子夾:只清名稱符合樣式、屬本主機(或舊樣式)、且建立它的程序已不存在者(進行中之他掃描不動)
+// (匯出供測試;被占用而刪不掉者記警告並略過;opt.listProcess 供測試)
+export async function cleanStaleWork(workRoot, log, opt = {}) {
+    const listProcess = opt.listProcess || execProcessList
+    let starts = null
+    const getStartMs = async (pid) => {
+        if (pid === process.pid) return Date.now() - process.uptime() * 1000
+        if (!starts) {
+            const ps = await listProcess().catch(() => [])
+            starts = new Map(ps.map((p) => [p.pid, p.startMs]))
+        }
+        return starts.get(pid)
+    }
     let names = []
     try {
         names = await readdir(workRoot)
@@ -422,8 +457,8 @@ export async function cleanStaleWork(workRoot, log) {
     }
     for (const n of names) {
         const m = n.match(SUB_RE)
-        // 建立者行程是否仍在:wsemi isPidAlive(無效 PID〔0、超出範圍〕不探測而回 false;只有「無此行程」判為不在,其餘錯誤保守視為仍在,不誤清進行中之掃描)
-        if (!m || isPidAlive(Number(m[1]))) continue
+        if (!m || (m[2] && m[2] !== HOST_TAG)) continue
+        if (await isWorkInUse(join(workRoot, n), Number(m[1]), getStartMs)) continue
         try {
             await rm(join(workRoot, n), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
         }
@@ -451,7 +486,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
     if (!workRoot) throw new Error('captureExSbom 需指定 opt.workRoot(ex-sbom 之工作目錄根)')
     await mkdir(workRoot, { recursive: true })
     await cleanStaleWork(workRoot, log)
-    const cwd = await mkdtemp(join(workRoot, `${process.pid}-`))
+    const cwd = await mkdtemp(join(workRoot, `${process.pid}-${HOST_TAG}-`))
 
     let ex
     let browser
