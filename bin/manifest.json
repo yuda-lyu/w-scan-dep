@@ -7,16 +7,16 @@
   "files": [
     {
       "name": "syft.exe",
-      "url": "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_windows_amd64.zip",
-      "sha256": "0a10e03ffd124c304fd7e7491262dba2e5f68eb12378b106d7525146675b2e3a",
-      "size": 30303984,
+      "url": "https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_windows_amd64.zip",
+      "sha256": "ded1dc54ffa38b527ec49d075ae3725ed1b772582c0388a848cfdaebbae73d5f",
+      "size": 30624992,
       "extract": {
         "type": "zip",
         "member": "syft.exe",
-        "sha256": "5c9d2ba5affae29c3c5ba5796ad28fc72780189fafcb893544325902a298b17e",
-        "size": 89475072
+        "sha256": "7d55c7fc2457822143dacde5233dba101e33a730839a4ec70bc73a3e78bbd1d7",
+        "size": 90168320
       },
-      "note": "v1.57.2: SHA-256依廠商公告之syft_1.57.2_checksums.txt核對,且與GitHub API之asset digest一致(2026-12-15)"
+      "note": "v1.58.0: SHA-256依廠商公告之syft_1.58.0_checksums.txt核對,且與GitHub API之asset digest一致(2026-12-24)"
     },
     {
       "name": "grype.exe",
