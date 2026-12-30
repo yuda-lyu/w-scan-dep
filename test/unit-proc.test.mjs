@@ -23,6 +23,8 @@ describe('proc', function() {
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '90' }), 90000)
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '0.5' }), 500)
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '1e3' }), 1000000)
+            //下限恰為 1 毫秒
+            assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '0.001' }), 1)
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '2147483' }), 2147483000)
             //數字之認定同 wsemi isenum(十進位寫法, 可帶正號、前後空白)
             assert.strict.strictEqual(timeoutMsFromEnv('W_X', 600, { W_X: '+5' }), 5000)
@@ -32,7 +34,8 @@ describe('proc', function() {
         it('非正數、非十進位數字、不足 1 毫秒或超過計時器上限(2147483 秒)即拋錯, 訊息只帶變數名與範圍, 不回顯原值', function() {
             //超過 2^31-1 毫秒時 setTimeout 會改為 1 毫秒, 工具將立即被判逾時; 不足 1 毫秒者同樣被改為 1 毫秒; 0x10 等進位寫法 Number() 會收下(16 秒), 但非「正數秒」之本意
             //訊息不回顯輸入值(值可能含機密或控制字元): 固定訊息, 任何原值皆相同
-            for (let v of ['0', '-5', 'abc', '20m', 'Infinity', 'NaN', '2147484', '0x10', '0b11', '1e-7', '1_0', 'SECRET-token\nline2']) {
+            //上限為整秒之 2147483(訊息與文件所寫者), 其後不足 1 秒之小數亦不收
+            for (let v of ['0', '-5', 'abc', '20m', 'Infinity', 'NaN', '2147484', '2147483.4', '2147483.647', '2147483.0001', '0x10', '0b11', '1e-7', '0.0009995', '1_0', 'SECRET-token\nline2']) {
                 assert.strict.throws(() => timeoutMsFromEnv('W_X', 600, { W_X: v }), (err) => {
                     assert.strict.strictEqual(err.message, '環境變數 W_X 須為正數(秒,至多 2147483)')
                     return true

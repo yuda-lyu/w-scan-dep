@@ -72,6 +72,27 @@ describe('computeUpdateList: npm ls', function() {
         assert.strict.deepStrictEqual([...r.byOrigin.keys()], ['主系統 package.json（prj）'])
     })
 
+    //已知案例(不列入清單者)只有預設說明所列之套件名(vue、xlsx); 套件名恰與物件原型之成員同名者照常列入
+    it('名為 constructor、toString、__proto__ 等之套件照常列入; vue、xlsx 屬已知案例不列', async function() {
+        let names = ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf', 'isPrototypeOf']
+        respond = () => tree({})
+        let r = await run(scanOf([...names, 'vue', 'xlsx', 'semver'].map((n) => m(n, '1.0.0', 'GHSA-x'))))
+        assert.strict.deepStrictEqual(r.untraced.map((v) => v.name).sort(), [...names, 'semver'].sort())
+        respond = (name) => tree(JSON.parse(`{ "${name}": { "version": "1.0.0" } }`))
+        let r2 = await run(scanOf(names.map((n) => m(n, '1.0.0', 'GHSA-x'))))
+        assert.strict.deepStrictEqual(r2.untraced, [])
+        let md = mdOf(r2)
+        for (let n of names) assert.strict.ok(md.includes(`更新 **${n}**：1.0.0`), n)
+    })
+
+    it('npm ls 之環境變數取自呼叫端所給(未給為 process.env)', async function() {
+        let env = { W_PROBE: '1' }
+        await run(scanOf([m('semver', '7.0.0', 'GHSA-x')]), [], { env })
+        assert.strict.equal(calls[0].opt.env, env)
+        await run(scanOf([m('semver', '7.0.0', 'GHSA-x')]))
+        assert.strict.equal(calls[1].opt.env, process.env)
+    })
+
     it('全部追得出者: untraced 為空, 清單不出現該節', async function() {
         let r = await run(scanOf([m('semver', '7.0.0', 'GHSA-x', '7.5.2')]))
         assert.strict.deepStrictEqual(r.untraced, [])

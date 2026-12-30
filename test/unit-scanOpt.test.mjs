@@ -1,6 +1,5 @@
 import assert from 'assert'
 import vm from 'vm'
-import maskDiagCtrl from 'wsemi/src/maskDiagCtrl.mjs'
 import { parseWsdOpt, resetWarned } from '../src/scanOpt.mjs'
 import * as moduleNs from './tools/reportFixture.mjs'
 
@@ -420,23 +419,29 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
             assert.strict.equal(parseWsdOpt({ systemName: 'Alpha-Beta v2.0 (測試)／日本語　全形空白' }).systemName, 'Alpha-Beta v2.0 (測試)／日本語　全形空白')
         })
 
-        //取字元判定之單一來源: 與 wsemi maskDiagCtrl 之結果一致(以 BMP 全範圍逐碼比對, 防另寫清單而漂移)
-        it('BMP 全範圍逐碼: 被拒收者恰為 maskDiagCtrl 會改寫者(tab 除外)', function() {
+        //期望值由測試端依規格所寫之 Unicode 類別(Cc、Cf、Zl、Zp, tab 放行)自行列出, 不取自被測物所用之函數:
+        //BMP 全範圍, 加 BMP 以外屬 Cf 之區段(U+110BD 起之數區、U+E0001、U+E0020～U+E007F)
+        it('逐碼: 被拒收者恰為 Cc、Cf、Zl、Zp 類之字元(tab 除外)', function() {
+            let re = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
             let diff = []
-            for (let cp = 0; cp <= 0xffff; cp++) {
-                if (cp >= 0xd800 && cp <= 0xdfff) continue //孤立代理碼位不是單一字元
-                let ch = String.fromCodePoint(cp)
-                let s = `a${ch}b`
-                let masked = maskDiagCtrl(s) !== s
-                let rejected = parseWsdOpt({ systemName: s }).systemName === ''
-                //tab 先換成空白才比(isLine 放行 tab), 其餘字元之拒收與否須與 maskDiagCtrl 同
-                if (ch === '\t') {
-                    if (rejected) diff.push(cp.toString(16))
-                    continue
+            let nReject = 0
+            let check = (from, to) => {
+                for (let cp = from; cp <= to; cp++) {
+                    if (cp >= 0xd800 && cp <= 0xdfff) continue //孤立代理碼位不是單一字元
+                    let ch = String.fromCodePoint(cp)
+                    let expected = ch !== '\t' && re.test(ch)
+                    if (expected) nReject++
+                    if ((parseWsdOpt({ systemName: `a${ch}b` }).systemName === '') !== expected) diff.push(cp.toString(16))
                 }
-                if (masked !== rejected) diff.push(cp.toString(16))
             }
+            check(0, 0xffff)
+            check(0x110b0, 0x110d0)
+            check(0x13430, 0x13440)
+            check(0x1bca0, 0x1bca4)
+            check(0x1d173, 0x1d17b)
+            check(0xe0000, 0xe0080)
             assert.strict.deepEqual(diff, [])
+            assert.strict.ok(nReject > 150, `前提: 應拒收者 ${nReject} 個`)
         })
 
         it('packageNotes.heading 含雙向控制或零寬字元: 視為未給(沿用預設標題), 不拋錯', function() {
@@ -561,6 +566,38 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
                 '[w-scan-dep WScanDep] invalid opt.packageNotes entry heading: must be a single-line non-blank string, using default heading',
             ])
             for (let w of warns) assert.strict.ok(!w.includes(SECRET), w)
+        })
+
+        //讀取拋錯(存取器)與值非預期分開: 說明項本身、其 body、其 heading 之讀取拋錯者 reason 為 unreadable; 兩種原因各提示一次, 皆不含套件名、值與錯誤內容
+        it('entry 之讀取拋錯: 說明項本身、body、heading 皆警告(reason unreadable), 與值非預期(invalid)各提示一次', function() {
+            let getter = (o, k) => Object.defineProperty(o, k, { enumerable: true, get: () => boom(SECRET) })
+            let msgEntry = '[w-scan-dep WScanDep] invalid opt.packageNotes entry: must be a plain object with a non-blank string body (heading optional), entry ignored'
+            let msgHeading = '[w-scan-dep WScanDep] invalid opt.packageNotes entry heading: must be a single-line non-blank string, using default heading'
+            let revoked = Proxy.revocable({}, {})
+            revoked.revoke()
+            let run = (packageNotes) => {
+                resetWarned()
+                let got = []
+                let r = parseWsdOpt({ debug: true, packageNotes, funLog: (m, info) => got.push([m, info.reason, info.key]) })
+                assert.strict.ok(!JSON.stringify(got).includes(SECRET))
+                return { names: Object.keys(r.packageNotes), got }
+            }
+            //單一原因
+            assert.strict.deepStrictEqual(run(getter({}, SECRET)), { names: [], got: [[msgEntry, 'unreadable', 'packageNotes']] })
+            assert.strict.deepStrictEqual(run({ [SECRET]: revoked.proxy }), { names: [], got: [[msgEntry, 'unreadable', 'packageNotes']] })
+            assert.strict.deepStrictEqual(run({ [SECRET]: getter({}, 'body') }), { names: [], got: [[msgEntry, 'unreadable', 'packageNotes']] })
+            assert.strict.deepStrictEqual(run({ a: getter({ body: 'B' }, 'heading') }), { names: ['a'], got: [[msgHeading, 'unreadable', 'packageNotes']] })
+            assert.strict.deepStrictEqual(run({ a: { body: 5 } }), { names: [], got: [[msgEntry, 'invalid', 'packageNotes']] })
+            assert.strict.deepStrictEqual(run({ a: { heading: 5, body: 'B' } }), { names: ['a'], got: [[msgHeading, 'invalid', 'packageNotes']] })
+            //未給之 heading(含 undefined、null)不警告
+            assert.strict.deepStrictEqual(run({ a: { body: 'B' }, b: { heading: undefined, body: 'B' }, c: { heading: null, body: 'B' } }), { names: ['a', 'b', 'c'], got: [] })
+            //兩種原因並存: 各一次, 同一原因多筆亦只一次
+            assert.strict.deepStrictEqual(run({ a: { body: 5 }, b: getter({}, 'body'), c: {}, d: getter({}, 'body'), e: { heading: 5, body: 'B' }, f: getter({ body: 'B' }, 'heading') }), {
+                names: ['e', 'f'],
+                got: [[msgEntry, 'invalid', 'packageNotes'], [msgEntry, 'unreadable', 'packageNotes'], [msgHeading, 'invalid', 'packageNotes'], [msgHeading, 'unreadable', 'packageNotes']],
+            })
+            //heading 讀取拋錯者以預設標題採用, 不報錯
+            assert.strict.deepStrictEqual({ ...parseWsdOpt({ packageNotes: { a: getter({ body: 'B' }, 'heading') } }).packageNotes.a }, { body: 'B' })
         })
 
         it('未宣告之鍵: 忽略(V7), debug 為 true 時提示一次, 不含鍵名', function() {

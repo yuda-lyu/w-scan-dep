@@ -200,7 +200,7 @@
 
 刻意不換(2026-12-15 sd1221 重列;原①②③④已因 wsemi 1.9.114 起殺樹改用 `System32` 絕對路徑、`returnDetail`、`fsReadJson` 而改為「已換」,見上表):①`netstat`／`netsh`／`tasklist` 之全表快照、保留埠、映像名查詢維持自寫之 `spawnSync`(wsemi 之 `execProcessPortPids`(`useSync: true`) 只查單一埠、無全表;已各加 30 秒時限,R-EXTOOL-TIMEOUT-01);②`runTool`(syft、grype、osv-scanner、`npm install` 以外之 `npm config list`、`npm ls`)不換 `execCli`:`execCli` 無 shell 選項(Windows 下 `npm` 為 `npm.cmd`,`runTool` 以 `shell: true` 起)、逾 `maxBuffer` 時回 `ok: true` 加 `truncated: true` 靜默截斷(本套件須完整收集輸出並於逾出時拋錯)、時限以毫秒傳入而本套件以環境變數之秒數設定並共用 `timeoutMsFromEnv`,且 `runTool` 之逾時訊息、樹狀結束與守門測試(R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01、R-TREEKILL-PATH-01)已建立;`npm ls` 因此選 `runTool` 而非 `execCli`(`toolg` 之 tar 解壓無需 shell,選 `execCli`);③(2026-12-14 逐項核實)截斷、`layout` 之含自身內含判定已換(見上表);其餘維持自寫,理由與證據:`scanOpt.mjs` 之 `warnOnce`(`getOptReader` 之 `rd.warn` 訊息為 `invalid opt.<鍵>: must be …`、`ropt.known` 每個未知鍵一行且含鍵名,與本套件固定詞彙及不顯示鍵名之規則衝突;不可列舉之未知鍵亦不報)、`WScanDep.mjs` 之路徑參數檢查(訊息 `must be a non-empty string` 與 wsemi 之 `must be a non-blank string` 逐字不同)、`npmRegistry.mjs` 之 `cleanRegistryUrl`(wsemi `isHttpUrl` 較 `new URL` 嚴:拒 `http:host`、`http:/host`、反斜線、前後空白、`https:///x`,會改變合法輸入之處置).
 
-### 刪除站點:`rm` 與 wsemi `fsDeleteFileSafe`／`fsDeleteFolderSafe` 逐站比對(2026-12-15 sd1221;結論:11 站全部維持 `rm`)
+### 刪除站點:`rm` 與 wsemi `fsDeleteFileSafe`／`fsDeleteFolderSafe` 逐站比對(2026-12-15 sd1221;結論:11 站全部維持 `rm`;2026-12-30 sd1820 增 2 站,同)
 
 實測(`tmp/sd1221/probe-delete.mjs`,Windows、Node v24.22.1;探測腳本結束後隨 `tmp/` 清理,可依下列步驟重做:建夾具後各呼叫一次並記下是否仍存在、目標是否完好):
 
@@ -221,9 +221,11 @@
 | `exsbom.mjs` `shotsDir`(就緒後重建截圖夾) | 資料夾 | 同上 | 維持 |
 | `exsbom.mjs` `captureExSbom` 之 `finally` 清本次工作子夾 | 資料夾 | `rm` recursive、force、`maxRetries: 5` | 維持 |
 | `install.mjs` `clearNpmState` 之 `node_modules`、`package-lock.json` | 資料夾(可為 junction)與檔案 | `rm` recursive、force、`maxRetries: 5` | 維持(junction 案釘住) |
+| `results.mjs` `clearPrevResults`(2026-12-30 sd1820;三個結果檔與 `pics`,R-RERUN-01) | 檔案與資料夾 | 檔案 `rm` force;`pics` recursive、force、`maxRetries: 5` | `rm`(`pics` 為連結時只刪連結,與他站同) |
+| `install.mjs` `copyPackageJson` 寫新複本前先刪(2026-12-30 sd1820;R-READONLY-01) | 檔案 | `rm` force | `rm` |
 | `npmRegistry.mjs` 重寫 `.npmrc` 前先刪 | 檔案 | `rm` force、`maxRetries: 5`(**非 recursive 時 `maxRetries` 被忽略**,實為無重試) | 維持 |
 | `scan.mjs`:107、108(SBOM 舊檔)、126(`grype.json`)、144、145(osv 之 md、json) | 檔案 | `rm(p, { force: true })`,**無重試**;失敗即拋錯使整個掃描中止(fail-closed:舊結果不得被誤讀為本次) | 維持:改 `fsDeleteFileSafe` 可多得至多數次重試(防毒短暫占用),但拒收連結,屬行為變更;**不改**,列為可選之改進(見 `sgud/feedback/feedback.md`),待裁示 |
 
-盤點指令:Grep `\brm\(` 於 `src/`(預期 11 站,如上表);Grep `fsDeleteFileSafe|fsDeleteFolderSafe` 於 `src/`(預期無)。
+盤點指令:Grep `\brm\(` 於 `src/`(預期 13 處,如上表);Grep `fsDeleteFileSafe|fsDeleteFolderSafe` 於 `src/`(預期無)。
 
 語意備註:Windows(Node v24.22.1 實測)之 `fs.access` 本即不跟進 junction,與 `fsExists` 同回「存在」;`fs.existsSync`／`stat` 才跟進.檔案符號連結本機無建立權限,未實測.

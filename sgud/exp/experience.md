@@ -147,3 +147,15 @@ cmd //c "taskkill /F /T /PID <windows-pid>"
 - **改錯誤訊息前先 Grep 該句之全部斷言**（含 `unit-npmInstallTimeout`、`unit-scanTimeout`、`api-wsdEntry` 等間接釘住舊訊息者），不只改直接測該函式的檔：首次綠跑仍有 3 案紅就是漏了這三處。
 - **undici 之 `TypeError` 不代表連線失敗**：網址不合法（`Failed to parse URL`）、協定不支援（`fetch failed` 而無 `cause.code`）、標頭值含換行（訊息把整個 `Bearer <權杖>` 回顯出來）都是 `TypeError`；連線失敗之特徵是訊息為 `fetch failed`／`terminated` 且 `cause.code` 為字串。`fetch` 與讀本體要帶 `AbortSignal.timeout`（拋 `TimeoutError`，涵蓋標頭與本體）；`res.json()` 之 `SyntaxError` 含本體片段。
 - **判「改前版會紅」時，逾時類之案在改前版會掛到 mocha 上限**，仍掛著之 `fetch` 於其後的案造成連帶 `ENOENT`；看紅燈要認第一個逾時，不是數量。
+
+## 重跑、呼叫當下定案、啟動失敗(2026-12-30,sd1820 外審修正輪)
+
+- **替身要蓋到「多次呼叫」才看得出入口後才讀值之缺陷**:原測試工具以「每次呼叫包一層環境變數」執行,同時呼叫兩次時互相污染,看似被測碼有問題;改為整個 `describe` 前後各設一次.要驗「呼叫當下定案」,作法是呼叫後立即(同一同步段)改 `opt`、`process.env`、工作目錄,再等結果.
+- **`copyFile` 會把唯讀屬性帶到複本**:Windows 上來源唯讀時第一次成功、第二次掃描才 `EPERM`,故只跑一次之測試看不到;以內容寫出(先 `rm` 再 `writeFile`)即無此問題.`rm(…, { force: true })` 可刪唯讀檔;對資料夾作非遞迴 `rm` 得 `ERR_FS_EISDIR`(正好用於「不是本套件所產生者不刪」);非遞迴時 `maxRetries` 無效,寫了只是誤導.
+- **`spawn` 之失敗有三型**:同步拋錯(如 `UNKNOWN`)、稍後發 `error` 事件、管道為 `null`(句柄用盡時與 `error` 同時出現).只接 `error` 者在第三型會先於讀 `stdout` 時拋 `TypeError`,真正原因成為未捕捉例外.以替身子行程重現即可,不需耗盡真實句柄.
+- **`{}` 作查表物件,`表[名稱]` 會讀到內建成員**:名為 `constructor`、`toString`、`__proto__` 之套件因此被當成已有說明而不列;盤點時讀與寫分開看,寫入 `__proto__` 為鍵者會改到原型而不留鍵.
+- **「先檢查再下載」須先知道會下載到哪裡**:wsemi `fsEnsureBins` 沒有公開快取根之解析函數,本套件依同規則自算,並以測試逐案與實際取得位置比對(規則改了會紅);已提回饋 #38.
+- **同名判重要不分大小寫**:Windows 檔案系統不分大小寫,`vuln-A.png` 與 `vuln-a.png` 是同一檔;淨化字元(`/` → `_`)也會使不同套件同名.
+- **因環境而略過之案不算證據**:以真的符號連結驗「實際檔名」之案,在無建立連結權限之機器上只會 `skip`;改為替換 `fs.realpathSync.native`(wsemi `fsRealPath` 之底層),兩個分支都驗得到.
+- **新舊兩版之對拍依序跑**:兩版同時跑時會選到同一段服務埠而互相換埠,耗時由十餘秒變成逾兩分鐘(結果仍相同).
+- **逐列換行之檔混在同一套件**:`src/scan.mjs` 為 CRLF,其餘為 LF;以腳本批次改檔者須先偵測該檔之換行並保留.

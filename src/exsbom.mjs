@@ -18,7 +18,8 @@
 //  2) 結束後之釋放確認不再起 PowerShell(改 netstat,只影響 log 訊息);
 //  3) stopChild 先以 taskkill /F /T 樹狀結束本次子程序及其子孫。)
 // (2026-12-15 修正:ownsPortRetry 改用 wsemi pmRetry,portListeners 改用 returnDetail,stopChild 之殺樹改用 wsemi execProcessKillPidSync。)
-import { mkdir, rm, mkdtemp, readdir, rmdir, readFile, writeFile, open, stat } from 'node:fs/promises'
+import { mkdtempSync } from 'node:fs'
+import { mkdir, rm, readdir, rmdir, readFile, writeFile, open, stat } from 'node:fs/promises'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
@@ -33,6 +34,7 @@ import strTruncate from 'wsemi/src/strTruncate.mjs'
 import isPidAlive from 'wsemi/src/isPidAlive.mjs'
 import execProcessList from 'wsemi/src/execProcessList.mjs'
 import { SHOTS_DIR, EXSBOM_PORT_FIRST, EXSBOM_PORT_LAST } from './config.mjs'
+import { makeShotNamer } from './shotName.mjs'
 
 const SYS32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
 const TITLE_RE = /<title>\s*ex-sbom\s*<\/title>/i
@@ -40,6 +42,9 @@ const TITLE_RE = /<title>\s*ex-sbom\s*<\/title>/i
 // 1.0.92 以前之名稱為 <pid>-<mkdtemp 6 碼>(無主機識別),其殘留仍照舊清除
 const SUB_RE = /^(\d+)-(?:([0-9a-f]{6})-)?[A-Za-z0-9]{6}$/
 const HOST_TAG = createHash('sha256').update(hostname().toLowerCase()).digest('hex').slice(0, 6)
+// 本行程正在使用之工作子夾(名稱;名稱含 6 碼亂數,不需帶所在位置):建立時加入、該次擷取結束(不論成敗與是否刪得掉)即移除。
+// 名稱之 PID 為本行程而不在其內者,為本行程先前刪不掉而留下者,下次掃描即清除
+const activeWork = new Set()
 // 子夾之建立時刻早於現有同號行程之啟動時刻逾此值,才判為 PID 已由他行程重用(兩個時刻之來源不同,留餘裕)
 const PID_REUSE_MS = 5000
 const MAX_ATTEMPTS = 5
@@ -338,18 +343,18 @@ async function probeTitle(port) {
 }
 
 // 單次啟動:spawn 後等「子程序存活 ∧ 標題為 ex-sbom ∧ 該埠監聽 PID 恰為本子程序」
-async function launchOnce(exe, cwd, port, logPath) {
+async function launchOnce(exe, cwd, port, logPath, env) {
     const fh = await open(logPath, 'a')
-    await fh.write(`=== port ${port} ${new Date().toISOString()} ===\n`)
     const st = { exited: false, code: null, signal: null, error: null }
     let child
     try {
+        await fh.write(`=== port ${port} ${new Date().toISOString()} ===\n`)
         // stdout/stderr 直接寫入本次子夾之 log 檔(檔案描述元,無背壓);覆寫呼叫端可能已設之 PORT
         child = spawn(exe, [], {
             cwd,
             stdio: ['ignore', fh.fd, fh.fd],
             windowsHide: true,
-            env: { ...process.env, PORT: String(port), AUTO_OPEN_BROWSER: 'false', GIN_MODE: 'debug' },
+            env: { ...env, PORT: String(port), AUTO_OPEN_BROWSER: 'false', GIN_MODE: 'debug' },
         })
         child.on('exit', (code, signal) => {
             st.exited = true
@@ -361,11 +366,14 @@ async function launchOnce(exe, cwd, port, logPath) {
             st.error = err
         })
     }
-    finally {
-        await fh.close() // 子程序持有自己之複本
+    catch (e) {
+        await fh.close().catch(() => {}) // 子程序未啟動:以原錯誤為準
+        throw e
     }
+    // 子程序已啟動:自此任何一步失敗皆先結束它(見下方 catch)
     const ex = { child, st, port, logPath }
     try {
+        await fh.close() // 子程序持有自己之複本
         const end = Date.now() + READY_MS
         while (Date.now() < end) {
             await delay(300)
@@ -386,12 +394,12 @@ async function launchOnce(exe, cwd, port, logPath) {
         return { ok: false, reason: `${READY_MS / 1000} 秒內未就緒`, tail: await logReason(logPath) }
     }
     catch (e) {
-        await stopChild(ex).catch(() => {}) // 例如查詢埠之監聽者失敗(portListeners 拋錯):不留下本次子程序
+        await stopChild(ex).catch(() => {}) // 例如關閉 log 失敗、查詢埠之監聽者失敗(portListeners 拋錯):不留下本次子程序
         throw e
     }
 }
 
-// 選埠並啟動,最多 MAX_ATTEMPTS 次。opt.snapshot 可注入選埠用之快照(測試用);就緒驗證一律以真實之埠監聽者查詢(portListeners)
+// 選埠並啟動,最多 MAX_ATTEMPTS 次。opt.env 為子程序之環境變數(預設 process.env);opt.snapshot 可注入選埠用之快照(測試用);就緒驗證一律以真實之埠監聽者查詢(portListeners)
 export async function startExSbom(exe, cwd, log = console.log, opt = {}) {
     const snapshot = opt.snapshot || listeningPorts
     const first = opt.first ?? EXSBOM_PORT_FIRST
@@ -410,7 +418,7 @@ export async function startExSbom(exe, cwd, log = console.log, opt = {}) {
         tried.add(port)
         const skipped = [...busy.keys()].filter((p) => p >= first && p < port).sort((a, b) => a - b).slice(0, 5)
         if (skipped.length) log(`[ex-sbom] 略過已被占用之埠:${describeOccupants(busy, skipped).join(';')}`)
-        const r = await launchOnce(exe, cwd, port, logPath)
+        const r = await launchOnce(exe, cwd, port, logPath, opt.env || process.env)
         if (r.ok) return r
         fails.push(`埠 ${port}:${r.reason}${r.tail ? `\n${r.tail}` : ''}`)
         log(`[ex-sbom] 埠 ${port} 啟動失敗(${r.reason}),改試下一個埠`)
@@ -418,9 +426,11 @@ export async function startExSbom(exe, cwd, log = console.log, opt = {}) {
     throw new Error(`ex-sbom 連續 ${MAX_ATTEMPTS} 次啟動失敗:\n${fails.join('\n')}`)
 }
 
-// 建立者(pid)是否仍在使用該子夾:行程不存在即否;同號行程存在而啟動於子夾建立之後者,為 PID 重用,亦否。
+// 建立者(pid)是否仍在使用該子夾。建立者為本行程者,以 active(本行程正在使用之子夾名稱)為準;
+// 為他行程者:行程不存在即否;同號行程存在而啟動於子夾建立之後者,為 PID 重用,亦否;
 // 查不到行程清單、啟動時刻或建立時刻者保守視為仍在使用。listProcess 每次清除至多查一次(僅於有此需要時)
-async function isWorkInUse(fd, pid, getStartMs) {
+async function isWorkInUse(fd, pid, getStartMs, active) {
+    if (pid === process.pid) return active.has(basename(fd))
     // wsemi isPidAlive:無效 PID(0、超出範圍)不探測而回 false;只有「無此行程」判為不在,其餘錯誤保守視為仍在
     if (!isPidAlive(pid)) return false
     const startMs = await getStartMs(pid)
@@ -435,13 +445,13 @@ async function isWorkInUse(fd, pid, getStartMs) {
     return !(bornMs > 0 && startMs - bornMs > PID_REUSE_MS)
 }
 
-// 清除前次殘留之工作子夾:只清名稱符合樣式、屬本主機(或舊樣式)、且建立它的程序已不存在者(進行中之他掃描不動)
-// (匯出供測試;被占用而刪不掉者記警告並略過;opt.listProcess 供測試)
+// 清除前次殘留之工作子夾:只清名稱符合樣式、屬本主機(或舊樣式)、且已無人使用者(建立它的程序已不存在,或為本行程而已用畢;進行中之他掃描不動)
+// (匯出供測試;被占用而刪不掉者記警告並略過,留待下次清除;opt.listProcess、opt.active 供測試)
 export async function cleanStaleWork(workRoot, log, opt = {}) {
     const listProcess = opt.listProcess || execProcessList
     let starts = null
+    const active = opt.active || activeWork
     const getStartMs = async (pid) => {
-        if (pid === process.pid) return Date.now() - process.uptime() * 1000
         if (!starts) {
             const ps = await listProcess().catch(() => [])
             starts = new Map(ps.map((p) => [p.pid, p.startMs]))
@@ -458,7 +468,7 @@ export async function cleanStaleWork(workRoot, log, opt = {}) {
     for (const n of names) {
         const m = n.match(SUB_RE)
         if (!m || (m[2] && m[2] !== HOST_TAG)) continue
-        if (await isWorkInUse(join(workRoot, n), Number(m[1]), getStartMs)) continue
+        if (await isWorkInUse(join(workRoot, n), Number(m[1]), getStartMs, active)) continue
         try {
             await rm(join(workRoot, n), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
         }
@@ -478,7 +488,7 @@ async function waitModalReady(page) {
 }
 
 // 主流程:回傳 { baseUrl, port, scannedPath, overviewShot, componentShots:[{name,version,ids,shot}], summary, removedRelationships }
-// opt.workRoot 必填(ex-sbom 工作目錄之根,WScanDep 傳 fdOut/exsbom-work);opt.snapshot、opt.onReady、
+// opt.workRoot 必填(ex-sbom 工作目錄之根,WScanDep 傳 fdOut/exsbom-work);opt.env 為 ex-sbom 之環境變數(預設 process.env);opt.snapshot、opt.onReady、
 // opt.breakCycles(false 時不剔除循環,重現 ex-sbom 之原缺陷)供測試。
 // 失敗即 reject;此前已算出之剔除清單附於錯誤物件之 removedRelationships
 export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, log = console.log, opt = {}) {
@@ -486,7 +496,9 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
     if (!workRoot) throw new Error('captureExSbom 需指定 opt.workRoot(ex-sbom 之工作目錄根)')
     await mkdir(workRoot, { recursive: true })
     await cleanStaleWork(workRoot, log)
-    const cwd = await mkdtemp(join(workRoot, `${process.pid}-${HOST_TAG}-`))
+    // 建立與登記為使用中須在同一段同步執行內完成,其間不讓同時進行之他次清除看到未登記之子夾
+    const cwd = mkdtempSync(join(workRoot, `${process.pid}-${HOST_TAG}-`))
+    activeWork.add(basename(cwd))
 
     let ex
     let browser
@@ -614,6 +626,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
             log(`[ex-sbom] 偵測到 ${count} 個被標注漏洞之套件卡片`)
 
             const componentShots = []
+            const shotNameOf = makeShotNamer()
             const seen = new Set()
             for (let i = 0; i < count; i++) {
                 const card = redCards.nth(i)
@@ -640,8 +653,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
                 const key = `${meta.name}@${meta.version}`
                 if (!seen.has(key) && meta.name) {
                     seen.add(key)
-                    const safe = key.replace(/[^\w.@-]+/g, '_')
-                    const shot = join(shotsDir, `vuln-${safe}.png`)
+                    const shot = join(shotsDir, shotNameOf(key))
                     const modalCard = page.locator('#component-modal > div')
                     await modalCard.screenshot({ path: shot })
                     componentShots.push({ name: meta.name, version: meta.version, ids: meta.ids, shot })
@@ -700,7 +712,10 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
             await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
         }
         catch (e) {
-            log(`[ex-sbom] 警告:無法刪除工作子夾 ${cwd}(${e.code || e.message}),交付前可手動刪除`)
+            log(`[ex-sbom] 警告:無法刪除工作子夾 ${cwd}(${e.code || e.message}),下次掃描同一輸出資料夾時會再清除,交付前亦可手動刪除`)
+        }
+        finally {
+            activeWork.delete(basename(cwd))
         }
         await rmdir(workRoot).catch(() => {}) // 空了才刪
     }

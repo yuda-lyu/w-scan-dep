@@ -325,6 +325,7 @@ describe('exsbom exitReasonFromLog', function() {
 
 
 //ex-sbom 工作目錄根之殘留清除(2026-10-03 修正; 2026-10-30 時序修正, 主控裁定③):只清建立者(PID)已不存在且名稱符合 <pid>-<6 碼> 者,
+//建立者為本行程者以「使用中之子夾名稱」(opt.active, 預設為模組內之登記)為準: 登記者不動, 未登記者(先前刪不掉而留下)清除(2026-12-30);
 //被占用(Windows 下行程之工作目錄無法刪除)者略過並記警告, 其他夾不動。占用者以 test/tools/holdDir.mjs 模擬:
 //待占用者確被持有才呼叫被測函數, 不以延時同步; delayMs 案證明測試不依賴「spawn 回傳即已持有」(WScanDep.test.mjs 之同名案經真 ex-sbom, 受本機 TCP 表異常影響)
 describe('exsbom cleanStaleWork', function() {
@@ -360,7 +361,7 @@ describe('exsbom cleanStaleWork', function() {
             let stale = path.join(root, `${dead}-abcdef`)
             let locked = path.join(root, `${dead}-ghijkl`)
             let foreign = path.join(root, 'keep-me')
-            let alive = path.join(root, `${process.pid}-mnopqr`) //建立者(本行程)仍存在: 進行中之他掃描不動
+            let alive = path.join(root, `${process.pid}-mnopqr`) //本行程正在使用(已登記): 進行中之他掃描不動
             for (let d of [stale, locked, foreign, alive]) {
                 fs.mkdirSync(d, { recursive: true })
                 fs.writeFileSync(path.join(d, 'x.txt'), 'x')
@@ -368,7 +369,7 @@ describe('exsbom cleanStaleWork', function() {
             let holder = await holdDir(locked, { delayMs })
             let logs = []
             try {
-                await cleanStaleWork(root, (m) => logs.push(m))
+                await cleanStaleWork(root, (m) => logs.push(m), { active: new Set([path.basename(alive)]) })
             }
             finally {
                 await holder.stop()
@@ -377,9 +378,26 @@ describe('exsbom cleanStaleWork', function() {
             assert.strict.ok(fs.existsSync(locked), '被占用者應保留')
             assert.strict.ok(logs.some((m) => m.includes('無法清除前次殘留之工作子夾') && m.includes(locked)), logs.join('\n'))
             assert.strict.ok(fs.existsSync(path.join(foreign, 'x.txt')), '名稱不符者不動')
-            assert.strict.ok(fs.existsSync(path.join(alive, 'x.txt')), '建立者仍存在者不動')
+            assert.strict.ok(fs.existsSync(path.join(alive, 'x.txt')), '使用中者不動')
         })
     }
+
+    it('建立者為本行程者: 登記為使用中者不動, 未登記者(先前刪不掉而留下, 有無主機識別皆同)清除; 他主機而同號者不動; 不查行程清單', async function() {
+        let tag = tagOf(os.hostname())
+        let used = mk(`${process.pid}-${tag}-aaaaaa`)
+        let left = [mk(`${process.pid}-${tag}-bbbbbb`), mk(`${process.pid}-cccccc`)]
+        let other = mk(`${process.pid}-${tagOf('another-host.invalid')}-dddddd`)
+        let listProcess = async () => {
+            throw new Error('must not be called')
+        }
+        await cleanStaleWork(root, () => {}, { active: new Set([path.basename(used)]), listProcess })
+        assert.strict.ok(fs.existsSync(path.join(used, 'x.txt')))
+        assert.strict.ok(fs.existsSync(path.join(other, 'x.txt')))
+        assert.strict.deepStrictEqual(left.map((d) => fs.existsSync(d)), [false, false])
+        //預設之登記(本行程此刻沒有進行中之擷取): 其餘屬本行程者亦清除
+        await cleanStaleWork(root, () => {})
+        assert.strict.deepStrictEqual(fs.readdirSync(root), [path.basename(other)])
+    })
 
     //主機識別: 與被測檔各自由主機名稱算出
     let tagOf = (name) => crypto.createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0, 6)
@@ -436,6 +454,7 @@ describe('exsbom cleanStaleWork', function() {
         mk(`${process.pid}-${tagOf(os.hostname())}-mnopqr`)
         let n = 0
         await cleanStaleWork(root, () => {}, {
+            active: new Set([`${process.pid}-${tagOf(os.hostname())}-mnopqr`]),
             listProcess: async () => {
                 n++
                 return []
@@ -451,7 +470,7 @@ describe('exsbom cleanStaleWork', function() {
 
     //SD-B5/第8項: 建立者是否仍在改經 wsemi isPidAlive; 無效 PID(0、超出範圍)不探測、不當作「建立者仍存在」
     //(process.kill(0, 0) 探測的是行程群組而永遠回存在: 名為 0-xxxxxx 之夾將永不被清)
-    it('建立者 PID 為 0 或超出範圍之子夾不當作「建立者仍存在」而清除;建立者(本行程)仍存在者不動', async function() {
+    it('建立者 PID 為 0 或超出範圍之子夾不當作「建立者仍存在」而清除;本行程使用中者不動', async function() {
         let zero = path.join(root, '0-abcdef')
         let huge = path.join(root, '99999999999999999999-abcdef')
         let alive = path.join(root, `${process.pid}-mnopqr`)
@@ -460,10 +479,10 @@ describe('exsbom cleanStaleWork', function() {
             fs.writeFileSync(path.join(d, 'x.txt'), 'x')
         }
         let logs = []
-        await cleanStaleWork(root, (m) => logs.push(m))
+        await cleanStaleWork(root, (m) => logs.push(m), { active: new Set([path.basename(alive)]) })
         assert.strict.ok(!fs.existsSync(zero), 'PID 0 非有效之建立者')
         assert.strict.ok(!fs.existsSync(huge), '超出範圍之 PID 非有效之建立者')
-        assert.strict.ok(fs.existsSync(path.join(alive, 'x.txt')), '建立者仍存在者不動')
+        assert.strict.ok(fs.existsSync(path.join(alive, 'x.txt')), '使用中者不動')
         assert.strict.deepStrictEqual(logs, [])
     })
 

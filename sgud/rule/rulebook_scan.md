@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | Grep `npm install` 於 `src/`(程式碼) | 只有 `src/install.mjs` 之 `NPM_INSTALL_ARGS` 與 `npmInstall`(及 `WScanDep.mjs` 之 log 文字) | 已套(含 `--omit=dev`) |
 | Grep `omit` 於 `src/` | 只有 `src/install.mjs`(`--omit=dev`) | 已套 |
-| Grep `npm_config_` 於 `src/`(程式碼) | 只有 `src/install.mjs` 之 `NPM_DEV_OVERRIDE_ENV`(四項:include、production、dev、also);`spawn(\`npm install` 處帶 `env: npmInstallEnv()` | 已套(規則 7);新增 npm 子行程時同樣須經 `npmInstallEnv`／驗證 |
+| Grep `npm_config_` 於 `src/`(程式碼) | 只有 `src/install.mjs` 之 `NPM_DEV_OVERRIDE_ENV`(四項:include、production、dev、also);`spawn(\`npm install` 處帶 `env: npmInstallEnv(env)` | 已套(規則 7);新增 npm 子行程時同樣須經 `npmInstallEnv`／驗證 |
 | Grep `assertDependenciesOnly` 於 `src/` | `install.mjs` 定義,且 `npmInstall` 成功路徑末呼叫一次 | 已套(規則 7;變異 M6 證明缺此呼叫即紅) |
 | Grep `devDependencies` 於 `src/`(程式碼,不含註解) | 無(沒有依 `devDependencies` 欄位自行過濾之邏輯) | 已套 |
 | Grep `SCAN_SCOPE` 於 `src/` | `config.mjs` 定義(`SCAN_SCOPE`、`SCAN_SCOPE_NOTE`);`WScanDep.mjs` 之 `result.scope` 與 log;`report.mjs`、`updatelist.mjs` 之說明句 | 已套(3 個產出各一處) |
@@ -73,7 +73,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 | 盤點指令(可重跑) | 預期 | 判準 |
 | --- | --- | --- |
 | Grep `npm config` 於 `src/`(程式碼) | 只有 `src/npmRegistry.mjs`(`NPM_CONFIG_CMD`) | 已套 |
-| Grep `readCallerRegistry`／`writeRegistryNpmrc` 於 `src/WScanDep.mjs` | 各一處,前者在 `mkdir(outDir)` 之前、後者在 `copyFile` 之後與 `npmInstall` 之前 | 已套 |
+| Grep `readCallerRegistry`／`writeRegistryNpmrc` 於 `src/WScanDep.mjs` | 各一處,前者在 `mkdir(outDir)` 之前、後者在 `copyPackageJson` 之後與 `npmInstall` 之前 | 已套 |
 | Grep `REGISTRY_KEY` 於 `src/` | 定義與 `pickRegistrySettings` 一處 | 已套 |
 | Grep `spawn(` 於 `src/`(`shell`) | `install.mjs`(`npm install`,`shell:true`)與 `proc.mjs`(`runTool`,`shell` 由呼叫端給;`readCallerRegistry` 傳 `true` 並以空 args) | 已套(args 為空,無 Node 24 DEP0190 警告) |
 
@@ -147,7 +147,7 @@ M0 = run01 之碼(不傳環境副本且無驗證)12 案紅;M1 不移除環境變
 
 ### 規則(程式碼須長成什麼樣)
 
-1. `computeUpdateList` 對每個被標注之套件(已知案例 `PACKAGE_NOTES` 除外):查無任何引入路徑即記入 `untraced`(`{ name, version, ids, cvss, fixed, reason }`,依名稱、版本排序),不得 `continue` 而不記.
+1. `computeUpdateList` 對每個被標注之套件(已知案例 `PACKAGE_NOTES` 除外,以自有鍵判定,R-EXTKEY-01):查無任何引入路徑即記入 `untraced`(`{ name, version, ids, cvss, fixed, reason }`,依名稱、版本排序),不得 `continue` 而不記.
 2. 原因為固定詞彙(`src/updatelist.mjs` `UNTRACED`),不帶 npm 之輸出:套件名含 npm 套件名以外之字元／`npm ls` 無有效輸出／回報錯誤且樹中查無／樹中查無.`error` 鍵本身不算失敗(`npm ls` 遇 peer 等相依問題亦帶 `error` 而樹完整);只在查無路徑時用以區分原因.
 3. `待更新套件.md`:有 `untraced` 即寫〈無法追出引入路徑之套件〉一節(有待更新項目時為〈三〉,否則〈一〉),且不寫「本次無需連鎖更新之項目」;`result.json` 之 `updateList` 恆含 `untraced`.不 reject.
 4. 被標注套件之全集為 osv markdown 表格、`osv.json`(markdown 未列者)、grype、ex-sbom 之聯集.

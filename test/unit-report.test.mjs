@@ -24,6 +24,16 @@ describe('buildReport (ex-sbom screenshot failure)', function() {
         }
     })
 
+    it('osv-scanner 之表格以換行結尾者, 其後至多一個空白列, 且表格文字不變', function() {
+        let ok = { ok: true, error: null, overviewShot: null, componentShots: [], summary: [], removedRelationships: [] }
+        let table = '| a | b |\n| --- | --- |\n| 1 | 2 |'
+        for (let end of ['', '\n', '\n\n\n']) {
+            let md = buildReport({ target: 'prj/package.json', toolVersions: {}, scan: { ...scan, osv: { packages: [], mdText: table + end } }, exsbom: ok, date: '2026-10-30', picsPrefix: './pics/' })
+            assert.strict.ok(md.includes(`\n\n${table}\n\ngrype 掃描結果：`), JSON.stringify([end, md]))
+            assert.strict.ok(!/\n{3,}/.test(md), JSON.stringify([end, md]))
+        }
+    })
+
     it('截圖失敗: 註明「ex-sbom 截圖失敗，本次無截圖」與原因首行, 不引用截圖', function() {
         let md = build({ ok: false, error: head, overviewShot: null, componentShots: [], summary: [], removedRelationships: null })
         assert.strict.ok(md.includes('ex-sbom 截圖失敗，本次無截圖（ex-sbom(PID 1)於截圖期間意外結束(離開碼 2),本次截圖作廢）。'), md)
@@ -50,6 +60,39 @@ describe('buildReport (ex-sbom screenshot failure)', function() {
         assert.strict.ok(ok.includes('剔除 1 筆構成循環之關係') && ok.includes('string.prototype.trim@1.2.11 DEPENDENCY_OF es-abstract@1.24.2'), ok)
         let ng = build({ ok: false, error: head, overviewShot: null, componentShots: [], summary: [], removedRelationships })
         assert.strict.ok(!ng.includes('剔除 1 筆構成循環之關係'), ng)
+    })
+
+})
+
+
+//R-REPORT-CODE-01: 兩份 markdown 之「掃描目標」以行內程式碼呈現呼叫端之路徑; 路徑可含反引號(Windows 檔名所允許), 所用之反引號長度須與內容中出現者不同, 否則提前結束而路徑被截斷
+//以 CommonMark 之規則(起訖之反引號長度相同; 內容首尾皆為空格者各去一個)由測試端自行解讀, 不取自被測物所用之函數
+describe('scan target shown as inline code', function() {
+
+    let read = (md) => {
+        let line = md.split('\n').find((l) => l.startsWith('- 掃描目標：')).slice('- 掃描目標：'.length)
+        let open = /^`+/.exec(line)[0].length
+        let rest = line.slice(open)
+        let end = [...rest.matchAll(/`+/g)].find((v) => v[0].length === open)
+        let s = rest.slice(0, end.index)
+        if (s.startsWith(' ') && s.endsWith(' ') && s.trim() !== '') s = s.slice(1, -1)
+        return { text: s, tail: rest.slice(end.index + open), line }
+    }
+    let both = (target) => [
+        buildReport({ target, toolVersions: {}, scan: { osv: { packages: [], mdText: '' }, grype: { matches: [] } }, exsbom: null, date: '2026-12-30' }),
+        buildUpdateListMd({ target, date: '2026-12-30', updateList: { byOrigin: new Map(), cascades: [], untraced: [] } }),
+    ].map(read)
+
+    it('含反引號之路徑(一個、連續、首尾)完整呈現', function() {
+        for (let target of ['C:/a`b/package.json', 'C:/a``b`c/package.json', '`x`', 'C:/a```', '``C:/a']) {
+            for (let r of both(target)) assert.strict.deepStrictEqual([r.text, r.tail], [target, ''], r.line)
+        }
+    })
+
+    it('不含反引號之路徑: 前後各一個反引號, 其間逐字為該路徑', function() {
+        for (let target of ['C:/prj/package.json', 'C:\\開源 (x)\\p_q*r\\package.json']) {
+            for (let r of both(target)) assert.strict.equal(r.line, `\`${target}\``)
+        }
     })
 
 })

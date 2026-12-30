@@ -12,6 +12,7 @@ import pmTimeout from 'wsemi/src/pmTimeout.mjs'
 const TIMER_MAX_MS = 2147483647 // setTimeout 之上限(超過時 Node 改為 1 毫秒)
 const KILL_WAIT_MS = 10000 // 樹狀結束後等子行程確實結束之上限
 const KILL_CMD_MS = 15000 // taskkill 本身之上限(其卡住時時限不致失效)
+const TIMER_MAX_SEC = Math.floor(TIMER_MAX_MS / 1000) // 時限之上限(整秒),即文件與錯誤訊息所寫之 2147483
 const STREAM_GRACE_MS = 2000 // 工具結束後等其輸出串流關閉之上限(子孫行程仍握著管道時不無限等)
 
 export const fmtMs = (ms) => (ms >= 60000 && ms % 60000 === 0 ? `${ms / 60000} 分鐘` : `${ms / 1000} 秒`)
@@ -23,8 +24,8 @@ export function timeoutMsFromEnv(name, defaultSec, env = process.env) {
     if (raw === undefined || String(raw).trim() === '') return defaultSec * 1000
     const t = String(raw).trim()
     const s = isenum(t, { gt: 0 }) ? Number(t) : NaN
-    if (!Number.isFinite(s) || s * 1000 < 1 || s * 1000 > TIMER_MAX_MS) {
-        throw new Error(`環境變數 ${name} 須為正數(秒,至多 ${Math.floor(TIMER_MAX_MS / 1000)})`)
+    if (!Number.isFinite(s) || s * 1000 < 1 || s > TIMER_MAX_SEC) {
+        throw new Error(`環境變數 ${name} 須為正數(秒,至多 ${TIMER_MAX_SEC})`)
     }
     return s * 1000
 }
@@ -67,7 +68,8 @@ export async function waitChild(child, timeoutMs, event = 'exit') {
             st.code = code
             resolve()
         })
-        child.once('error', (err) => {
+        // 以 on 而非 once:結束子行程失敗時可再發一次 error,無監聽者即成未捕捉例外
+        child.on('error', (err) => {
             st.exited = true
             st.error = err
             resolve()
@@ -93,7 +95,7 @@ export const killNote = (r, what) => (r.gone && r.killStatus === 0
  * 於 timeoutMs 內執行 exe(不經 shell),收集其 stdout/stderr(utf8)。
  * 逾時即樹狀結束並拋出「<label> 逾時(超過 …未完成),已結束 <label> 子行程樹(已脫離父子鏈之行程不在內);可設環境變數 <envName>(秒)調整時限」
  * (殺樹未確認時改寫「未確認成功」與 taskkill 離開碼;錯誤物件帶 timedOut: true);
- * 無法啟動或輸出超過 maxBuffer 位元組拋「<label> 執行錯誤: …」。非 0 離開碼不拋錯,交呼叫端判斷(osv-scanner 有漏洞時回非 0)。
+ * 無法啟動(spawn 同步拋錯、其後發出 error 事件、或取不到輸出管道)或輸出超過 maxBuffer 位元組拋「<label> 執行錯誤: …」。非 0 離開碼不拋錯,交呼叫端判斷(osv-scanner 有漏洞時回非 0)。
  * 以 exit 判定結束(已結束者不再 taskkill,避免對已被重用之 PID 動手),其後最多再等 STREAM_GRACE_MS 讓輸出串流收尾;
  * 不論成敗(含逾時)離開前一律卸下輸出串流,呼叫端行程不因仍握著管道之子孫行程而無法結束
  * cwd 為子行程工作目錄(未給用呼叫端之 cwd);shell 為 true 時 exe 為整條指令字串、args 須為空陣列(npm 在 Windows 為 npm.cmd,須經 shell 啟動;
@@ -122,15 +124,19 @@ export async function runTool(exe, args, { label, timeoutMs, envName, env, cwd, 
         }
         chunks.push(d)
     }
-    child.stdout.on('data', collect(out))
-    child.stderr.on('data', collect(err))
-    const r = await waitChild(child, timeoutMs, 'exit')
+    //句柄用盡等情形(EMFILE)下,spawn 不拋錯而回傳沒有 stdout、stderr 之子行程,原因於稍後以 error 事件發出:
+    //短暫等該事件;沒有發出者(行程已起而讀不到其輸出)由 waitChild 結束該行程。兩者皆拒絕,不當成無輸出
+    const noPipe = !child.stdout || !child.stderr
+    child.stdout?.on('data', collect(out))
+    child.stderr?.on('data', collect(err))
+    const r = await waitChild(child, noPipe ? Math.min(timeoutMs, STREAM_GRACE_MS) : timeoutMs, 'exit')
     //正常結束者先等輸出串流收尾,讀完工具寫出之內容
-    if (!r.timedOut && !r.error) await within(closed, STREAM_GRACE_MS)
+    if (!noPipe && !r.timedOut && !r.error) await within(closed, STREAM_GRACE_MS)
     //卸下輸出串流須在任何拋錯之前:子孫行程仍握著管道時(殺樹失敗,或已脫離父子鏈而 taskkill 追不到者),
     //本端之讀取管道使呼叫端行程之事件迴圈不得結束
-    child.stdout.destroy()
-    child.stderr.destroy()
+    child.stdout?.destroy()
+    child.stderr?.destroy()
+    if (noPipe && !r.error) throw new Error(`${label} 執行錯誤: 取不到子行程之輸出`)
     if (r.timedOut) {
         // timedOut 旗標供呼叫端區分逾時與其他失敗(不靠訊息文字判斷)
         throw Object.assign(new Error(`${label} 逾時(超過 ${fmtMs(timeoutMs)}未完成),${killNote(r, ` ${label} `)};可設環境變數 ${envName}(秒)調整時限`), { timedOut: true })

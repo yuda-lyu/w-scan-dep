@@ -228,7 +228,21 @@ describe('buildReport (systemName and packageNotes)', function() {
         it('自訂之 heading 與 body 原樣輸出, 不被改寫', function() {
             let body = '  前有空白\n| a | b |\n|---|---|\n末行  '
             let md = build({ packageNotes: { semver: { heading: '### 自訂 `標題`', body } } })
-            assert.strict.ok(md.includes('### 自訂 `標題`\n\n  前有空白\n| a | b |\n|---|---|\n末行'), md)
+            assert.strict.ok(md.endsWith(`\n\n### 自訂 \`標題\`\n\n${body}\n`), md)
+        })
+
+        //內文一字不動: 連續之空行(程式碼區塊內可有意義)、首尾之空白與換行、行尾兩空格(markdown 之換行); 兩種換行寫法
+        it('body 內之連續換行、首尾空白與換行原樣保留, 其後另有說明者亦同; 只有本套件自組之內容壓縮連續換行', function() {
+            for (let body of ['a\n\n\n\nb', '```\nx\n\n\n\ny\n```', '\n\n\n  a', 'a  ', 'a\n', 'a\n\n\n\n', 'a\r\n\r\n\r\n\r\nb\r\n', '\ta\t']) {
+                let one = build({ packageNotes: { semver: { heading: 'H1', body } } })
+                assert.strict.ok(one.endsWith(`\n\nH1\n\n${body}\n`), JSON.stringify(one.slice(-60)))
+                //vue 在前(預設說明之位置), semver 在後: 前者之內文亦不受其後之段落影響
+                let two = build({ packageNotes: { vue: { heading: 'H0', body }, semver: { heading: 'H1', body: 'last' } } })
+                assert.strict.ok(two.endsWith(`\n\nH0\n\n${body}\n\nH1\n\nlast\n`), JSON.stringify(two.slice(-80)))
+                //說明以前之內容與不給說明者相同
+                assert.strict.equal(one.slice(0, one.indexOf('【vue')), defaultMd.slice(0, defaultMd.indexOf('【vue')))
+            }
+            assert.strict.ok(!/\n{3,}/.test(defaultMd))
         })
 
     })

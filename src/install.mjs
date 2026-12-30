@@ -3,11 +3,13 @@
 // 不是 package.json 之當前解析結果(2026-10-02 修正,見 建議w-scan-dep修正.md)。
 // 只刪 npm 產生之狀態,不刪整個 testDir:fdOut 若誤指專案根目錄,整夾刪除會刪到使用者之 ./test。
 // (2026-10-29 修正,見 建議w-scan-dep修正.md(Gitea #24)三:npm install 加時限,逾時即結束整個安裝子行程樹並拋錯,見 npmInstall)
-import { rm, readdir } from 'node:fs/promises'
+import { rm, readdir, readFile, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import fsExists from 'wsemi/src/fsExists.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import fsRealPath from 'wsemi/src/fsRealPath.mjs'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import { timeoutMsFromEnv, waitChild, killNote, fmtMs } from './proc.mjs'
 
 export const NPM_STATE = ['package-lock.json', 'node_modules']
@@ -36,7 +38,7 @@ export const NPM_DEV_OVERRIDE_ENV = /^npm_config_(include|production|dev|also)$/
 export function npmInstallEnv(env = process.env) {
     const out = {}
     for (const [k, v] of Object.entries(env)) {
-        if (!NPM_DEV_OVERRIDE_ENV.test(k)) out[k] = v
+        if (!NPM_DEV_OVERRIDE_ENV.test(k)) setOwnKey(out, k, v)
     }
     return out
 }
@@ -100,9 +102,16 @@ export async function assertDependenciesOnly(cwd) {
 // 於 cwd 執行 npm install;倉庫或網路無回應時 npm 可能久候不止(2026-10-29 提出端曾等約 3.5 小時),
 // 逾時即以 taskkill /T 結束整個子行程樹並拋出含「逾時」之錯誤。
 // shell:true 時子行程為 cmd.exe,npm 之 node 為其子行程:只結束 cmd.exe 時 npm 仍續跑,故須樹狀結束
-// 子行程環境移除會抵消 --omit=dev 者(npmInstallEnv);安裝成功後驗證無 dev 套件落地,否則拋錯(assertDependenciesOnly)
-export async function npmInstall(cwd, { timeoutMs = NPM_INSTALL_TIMEOUT_DEFAULT * 1000 } = {}) {
-    const child = spawn(`npm install ${NPM_INSTALL_ARGS}`, { cwd, env: npmInstallEnv(), shell: true, stdio: 'inherit', windowsHide: true })
+// 子行程環境(env,預設 process.env)移除會抵消 --omit=dev 者(npmInstallEnv);安裝成功後驗證無 dev 套件落地,否則拋錯(assertDependenciesOnly)。
+// 無法啟動者(spawn 同步拋錯,或其後發出 error 事件)訊息相同
+export async function npmInstall(cwd, { timeoutMs = NPM_INSTALL_TIMEOUT_DEFAULT * 1000, env = process.env } = {}) {
+    let child
+    try {
+        child = spawn(`npm install ${NPM_INSTALL_ARGS}`, { cwd, env: npmInstallEnv(env), shell: true, stdio: 'inherit', windowsHide: true })
+    }
+    catch (e) {
+        throw new Error(`npm install 無法啟動(${e.code || e.message})`)
+    }
     const r = await waitChild(child, timeoutMs)
     if (r.timedOut) {
         throw new Error(`npm install 逾時(超過 ${fmtMs(timeoutMs)}未完成),${killNote(r, '安裝')};可設環境變數 W_NPM_INSTALL_TIMEOUT(秒)調整時限`)
@@ -127,4 +136,20 @@ export async function clearNpmState(testDir) {
         // 回驗:rm 未拋錯不代表已刪除(fsExists 不跟進連結,殘留之懸空連結亦算存在)
         if (fsExists(p)) throw new Error(`清除上次安裝殘留後仍存在:${p}。${HINT}`)
     }
+}
+
+// 複製呼叫端之 package.json 至 testDir(R-READONLY-01)。先移除目的處之舊檔再寫新檔,只取內容:
+// copyFile 會連同唯讀屬性一併複製,來源為唯讀時下次掃描即無法覆寫。來源檔不改動(含屬性);來源即為目的處之檔者不需複製
+export async function copyPackageJson(src, testDir) {
+    const dst = join(testDir, 'package.json')
+    const real = fsRealPath(src)
+    if (real !== null && real === fsRealPath(dst)) return
+    const buf = await readFile(src)
+    try {
+        await rm(dst, { force: true })
+    }
+    catch (e) {
+        throw new Error(`清除隔離資料夾內舊的 package.json 失敗:${dst}(${e.code || e.message})。${HINT}`)
+    }
+    await writeFile(dst, buf)
 }

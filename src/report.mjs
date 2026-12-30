@@ -1,6 +1,7 @@
 // 報告產製:結合範本結構 + 真實掃描資料 + ex-sbom 截圖 + 已知套件說明。
 // 產出之 md 內圖片路徑相對於報告檔(位於 ROOT),截圖置於 ROOT/shots。
 import { basename } from 'node:path'
+import mdCode from 'wsemi/src/mdCode.mjs'
 import { PACKAGE_NOTES, GUIDE_URL, TOOLS, SCAN_SCOPE_NOTE } from './config.mjs'
 import { resolveSystemName, mergePackageNotes } from './scanOpt.mjs'
 
@@ -40,7 +41,7 @@ export function buildReport({ target, toolVersions, scan, exsbom, date, picsPref
     L.push('## 掃描資訊')
     L.push('')
     L.push(`- 掃描日期：${date}`)
-    L.push(`- 掃描目標：\`${target}\``)
+    L.push(`- 掃描目標：${mdCode(target)}`)
     L.push(`- 掃描範圍：${SCAN_SCOPE_NOTE}。`)
     L.push('')
     L.push('本次掃描所使用之各工具版本（取自執行當下之主幹清單 bin/manifest.json 所載之廠商發布版本，下載後已校驗 SHA-256 與大小，供業主查核）：')
@@ -145,15 +146,10 @@ export function buildReport({ target, toolVersions, scan, exsbom, date, picsPref
     L.push('')
 
     // 套件說明(命中預設說明或呼叫端說明者;三項工具任一標注即納入;順序:預設者在前〔被覆寫者位置不變〕,呼叫端新增者其後)
-    const notedNames = allNames
+    // 換行壓縮(連續 3 個以上之換行壓為 2 個)只及於以上由本套件組成之內容;說明之 heading、body 原樣輸出,一字不動(含其內之連續換行與首尾空白)
+    let md = L.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()
     for (const [name, note] of mergePackageNotes(PACKAGE_NOTES, packageNotes)) {
-        if (notedNames.has(name)) {
-            L.push(note.heading)
-            L.push('')
-            L.push(note.body)
-            L.push('')
-        }
+        if (allNames.has(name)) md += `\n\n${note.heading}\n\n${note.body}`
     }
-
-    return L.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
+    return md + '\n'
 }

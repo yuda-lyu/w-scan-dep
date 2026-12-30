@@ -30,6 +30,15 @@
 | R-EXTOOL-TIMEOUT-01 | 套件呼叫之每個外部程式皆有單次時限:`npm ls`(`W_NPM_LS_TIMEOUT`,非同步、樹狀結束)、netstat/netsh/tasklist(30 秒)、wsemi 之埠查詢與殺樹(帶 `timeout`)等;站點全集與逾時處置(2026-12-15 sd1221) | 本檔 |
 | R-JSON-MSG-01 | 對外之錯誤不帶原生 `JSON.parse` 之訊息(含內容片段):讀 JSON 檔一律經 wsemi `fsReadJson`,解析失敗用固定詞彙,`ENOENT` 回 `null`、其餘帶錯誤碼(2026-12-15 sd1221) | 本檔 |
 | R-GENBIN-NET-01 | `toolg/genBinManifest.mjs` 取版本資訊與校驗檔之連線失敗以 wsemi `pmRetry` 重試至多 3 次(HTTP 錯誤不重試)、訊息帶 `cause.code`、解壓外部程式非同步且有時限(2026-12-15 sd1221) | 本檔 |
+| R-RERUN-01 | 重跑先刪上次之結果(參數檢測與工具取得通過後、npm 之前;刪不掉即中止),三個結果檔全部組好才依 `待更新套件.md` → `result.md` → `result.json` 原子寫出(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-ENTRY-SYNC-01 | 路徑、`opt` 與環境變數於呼叫當下(第一個 `await` 之前)定案,其後各外部程式用該份環境變數(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-OUT-QUEUE-01 | 同一行程內對同一 `fdOut`(以實體位置辨識)之掃描依序執行,不同者互不等候(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-READONLY-01 | 寫入隔離資料夾前先移除同名檔,不用 `copyFile`,複本一律可寫,來源檔不動(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-PKGJSON-NAME-01 | `fpIn` 之檔名於 Windows 不分大小寫,並認實際檔名(含 8.3 短名)(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-SHOT-NAME-01 | 截圖檔名同一次掃描內不重複(不分大小寫判重,重複者加序號)(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-SPAWN-FAIL-01 | 子行程啟動失敗之三種形態皆以拒絕收場;啟動後任何步驟失敗先結束子行程,句柄必關(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-REPORT-CODE-01 | 外部值以行內程式碼呈現者經 wsemi `mdCode`(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-EXTKEY-01 | 以外部來源之名稱當物件鍵:讀先判自有鍵,寫用 `setOwnKey` 或 `Map`;站點全集(2026-12-30 sd1820) | `rulebook_run.md` |
 | 改動範圍 → 瀏覽器／連網測試檔 | 改哪些檔時須跑哪些瀏覽器與連外測試,離線輪次之作法 | 本檔末 |
 
 ## 分冊索引
@@ -44,6 +53,7 @@
 | `rulebook_process.md` | npm install、syft／grype／osv-scanner 與各外部程式之時限、樹狀結束、產生器連線、非 Windows | R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01、R-TREEKILL-PATH-01、R-EXTOOL-TIMEOUT-01、R-GENBIN-NET-01、R-NOTWIN-01 |
 | `rulebook_input.md` | 路徑是否位於資料夾內、一般物件、opt 讀取、必須之路徑參數、用 wsemi 既有函數 | R-PATHIN-01、R-PLAINOBJ-01、R-OPT-READER-01、R-PATH-PARAM-01、R-WSEMI-REUSE-01 |
 | `rulebook_report.md` | 報告用語、日期、假時鐘、JSON 訊息 | R-REPORT-TEXT-01、R-DATE-01、R-FAKECLOCK-01、R-JSON-MSG-01 |
+| `rulebook_run.md` | 一次掃描之起訖(上次結果之清除、寫出次序、呼叫當下定案、排隊)、輸出資料夾內之複本與檔名、子行程啟動失敗、行內程式碼、外部名稱當鍵 | R-RERUN-01、R-ENTRY-SYNC-01、R-OUT-QUEUE-01、R-READONLY-01、R-PKGJSON-NAME-01、R-SHOT-NAME-01、R-SPAWN-FAIL-01、R-REPORT-CODE-01、R-EXTKEY-01 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
 
@@ -58,7 +68,7 @@
 3. **不入 npm 包**:`.npmignore` 首段完整抄錄 `.gitignore`(含 `/bin-cache/`),其後只有 `/bin/*`、`!/bin/manifest.json`、`/test/_tmp/`(皆註明屬 `dspec/自有套件之npm發布範圍.md` 原則 2 第 1 條;S1、S5);`sgud/`、`docs/`、`test/`、`toolg/` 等 git 版控內容依原則 1 隨包,不得排除(原則 4).本套件 git 版控之 `test/` 僅約 280KB、無 ≥10MB 非程式碼資料,故無第 2 條之排除項.
 4. **所啟動之執行檔一律為 `ensureBins` 回傳之路徑**(`<快取>/<sha256>/<檔名>`);執行期之資料交換檔不寫執行檔所在夾(ex-sbom 之工作目錄為 `fdOut/exsbom-work/<pid>-<6 碼>`,`src/exsbom.mjs`;scan 產物在 `fdOut/scan`).
 5. **工具取得先於 `npm install`**:取不到(離線無快取、校驗不符)即中止,不待安裝數分鐘後才失敗(`src/WScanDep.mjs` 之 `await ensureBins(…)`;其前只有 `W_NPM_INSTALL_TIMEOUT` 與三個掃描工具時限環境變數之格式驗證,見 R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01).
-6. **快取位置不可在 `fdOut` 之 `test`/`pics`/`exsbom-work` 內**(`assertToolsOutside`,`src/layout.mjs:18`;位於其內之判定見 R-PATHIN-01):`test` 為 syft 掃描目標,工具放其內會被編入 SBOM;`pics`、`exsbom-work` 每次清除.
+6. **快取位置不可在 `fdOut` 之 `test`/`pics`/`exsbom-work` 內**(`assertToolsOutside`,`src/layout.mjs:18`;位於其內之判定見 R-PATHIN-01):`test` 為 syft 掃描目標,工具放其內會被編入 SBOM;`pics`、`exsbom-work` 每次清除.**檢查先於取得工具**(2026-12-30 sd1820):先以快取根(`src/callEnv.mjs` `binCacheRoot`,規則同 wsemi `fsEnsureBins`:`W_BIN_CACHE` 有值為其下之 `w-scan-dep`,否則 `<套件根>/bin-cache`)判定,位置不當者不下載、不寫入任何檔;取得後再以各執行檔之實際路徑檢查一次.`binCacheRoot` 與實際取得之位置相符,由 `test/unit-callEnv.test.mjs` 逐案核對(wsemi 未公開該解析函數,見回饋 #38).先前版本已留在該處之工具不自動清除.
 7. **`opt.fdTools` 已移除**(原則 14 不留相容層;dspec V6):掃描工具之位置只由環境變數 `W_BIN_CACHE`(或 `WScanDep.ensureBins({ cacheDir })`)指定;`WScanDep` 之第三參數 `opt` 給了 `fdTools`(非 `undefined`／`null`,取值拋錯亦同)即 reject `invalid opt.fdTools: removed, use env W_BIN_CACHE (see README 外部執行檔)`,先於任何下載與寫入.2026-12-02 起經 wsemi `getOptReader` 讀(只讀自有屬性、一次;`opt` 為非一般物件時其鍵一概不讀、不拒),見 R-OPT-READER-01 規則 4.〔變更紀錄〕2026-12-02 排程第 795 項首輪曾改為「不讀取、與未宣告之鍵同樣忽略」,主控裁定(sd795b)該任務書與 V6 不符,恢復.(2026-11-06 起第三參數為報告用語之選項 `systemName`、`packageNotes`、`debug`、`funLog`,見 R-REPORT-TEXT-01.)
 8. **`floatingManifestUrl` 不轉傳**(清單信任錨為 GitHub 主幹,M5):`src/ensureBins.mjs` 以 `fsEnsureBins('bin/manifest.json', { pkgRoot: ROOT, callerOpt: opt })` 一行呼叫(wsemi 1.9.114 起之 `callerOpt`;2026-12-15 sd1221 取代自寫之 `errOpt`、`forwardOpt`、`NOT_FORWARDED` 約 40 行),`floatingManifestUrl` 與 `pkgRoot` 由 wsemi 排除:不轉傳亦不讀其值(存取器不呼叫);`pkgRoot` 固定為本套件根.另收嚴一項:wsemi 注入用之鍵(`fs`、`crypto`、`Readable`、`pipeline`、`spawn`、`path`)與 `callerOpt` 亦不讀、不採用(原只排除 `pkgRoot`、`floatingManifestUrl`),呼叫端不能經 `WScanDep.ensureBins` 替換注入點(測試:`test/api-ensureBins.test.mjs`「should neither read nor adopt the injection keys of fsEnsureBins …」,存取器讀取計數＋敵意 Proxy,修前紅/修後綠).`opt` 無效時之 `E_ARG`、`step`、訊息與「存取器只讀一次、`this` 為呼叫端之 `opt`」不變.
 9. rollup UMD 之 external/globals 含 `url`、`crypto`、`stream`、`stream/promises`、`os`(及 wsemi 所用之 `fs`、`path`、`child_process`),`toolg/gDistRollup.mjs`.

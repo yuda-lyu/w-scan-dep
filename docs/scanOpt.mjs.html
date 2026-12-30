@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanDep.html">WScanDep</a></li></ul><h3>Global</h3><ul><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#parseWsdOpt">parseWsdOpt</a></li><li><a href="global.html#pickRegistrySettings">pickRegistrySettings</a></li><li><a href="global.html#readCallerRegistry">readCallerRegistry</a></li><li><a href="global.html#runTool">runTool</a></li><li><a href="global.html#writeRegistryNpmrc">writeRegistryNpmrc</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanDep.html">WScanDep</a></li></ul><h3>Global</h3><ul><li><a href="global.html#binCacheRoot">binCacheRoot</a></li><li><a href="global.html#clearPrevResults">clearPrevResults</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#isPackageJson">isPackageJson</a></li><li><a href="global.html#makeShotNamer">makeShotNamer</a></li><li><a href="global.html#parseWsdOpt">parseWsdOpt</a></li><li><a href="global.html#pickRegistrySettings">pickRegistrySettings</a></li><li><a href="global.html#readCallerRegistry">readCallerRegistry</a></li><li><a href="global.html#resolvePackageJson">resolvePackageJson</a></li><li><a href="global.html#runTool">runTool</a></li><li><a href="global.html#snapshotCallEnv">snapshotCallEnv</a></li><li><a href="global.html#writeRegistryNpmrc">writeRegistryNpmrc</a></li><li><a href="global.html#writeResults">writeResults</a></li></ul>
     
 </nav>
 
@@ -65,6 +65,7 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import maskDiagCtrl from 'wsemi/src/maskDiagCtrl.mjs'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 
 const TAG = 'w-scan-dep WScanDep'
 const KNOWN_KEYS = ['systemName', 'packageNotes', 'debug', 'funLog']
@@ -103,24 +104,29 @@ export function resolveSystemName(v) {
     return isLine(v) ? v.trim() : ''
 }
 
-// 整理一筆套件說明:body 為非空白字串才有效;heading 非預期則不帶(由呼叫端用預設 heading)。回 { entry, badHeading } 或 null
-function normEntry(raw) {
-    if (!isPlainObj(raw)) return null
+// 讀取器 rd 之鍵 k 不可用之原因:讀取拋錯為 'unreadable',其餘(值非預期)為 'invalid'
+const whyOf = (rd, k) => (rd.status(k) === 'unreadable' ? 'unreadable' : 'invalid')
+
+// 整理一筆套件說明(rd 之鍵 k):body 為非空白字串才有效;heading 非預期則不帶(由呼叫端用預設 heading)。
+// 回 { entry, badHeading } 或 { badEntry };badEntry、badHeading 為原因('invalid'、'unreadable'),無則 null
+function normEntry(rdNotes, k) {
+    const raw = rdNotes.read(k)
     // 鍵只讀自有屬性、每鍵一次、讀取拋錯視為未給(同 opt 各鍵: wsemi getOptReader 之 rd.read)
     const rd = getOptReader(TAG, raw)
+    if (rd.opt === 'unreadable') return { badEntry: 'unreadable' }
+    if (!isPlainObj(raw)) return { badEntry: whyOf(rdNotes, k) }
     const body = rd.read('body')
-    if (typeof body !== 'string' || body.trim() === '') return null
+    if (typeof body !== 'string' || body.trim() === '') return { badEntry: whyOf(rd, 'body') }
     const heading = rd.read('heading')
-    const hasHeading = heading !== undefined &amp;&amp; heading !== null
-    const okHeading = isLine(heading)
-    const entry = okHeading ? { heading, body } : { body }
-    return { entry, badHeading: hasHeading &amp;&amp; !okHeading }
+    if (isLine(heading)) return { entry: { heading, body }, badHeading: null }
+    return { entry: { body }, badHeading: rd.status('heading') === 'absent' ? null : whyOf(rd, 'heading') }
 }
 
-// 整理呼叫端之套件說明:回 { notes: 新物件(原型 null,鍵為套件名,值為 { heading?, body }), badEntry, badHeading, bad }
+// 整理呼叫端之套件說明:回 { notes: 新物件(原型 null,鍵為套件名,值為 { heading?, body }), badEntry, badHeading, bad };
+// badEntry、badHeading 為出現過之原因(Set:'invalid'、'unreadable')
 function normNotes(custom) {
     const out = Object.create(null)
-    const r = { notes: out, badEntry: false, badHeading: false, bad: false }
+    const r = { notes: out, badEntry: new Set(), badHeading: new Set(), bad: false }
     if (custom === undefined || custom === null) return r
     if (!isPlainObj(custom)) {
         r.bad = true
@@ -136,13 +142,13 @@ function normNotes(custom) {
     }
     const rd = getOptReader(TAG, custom)
     for (const k of keys) {
-        const ne = normEntry(rd.read(k))
-        if (!ne) {
-            r.badEntry = true
+        const ne = normEntry(rd, k)
+        if (ne.badEntry) {
+            r.badEntry.add(ne.badEntry)
             continue
         }
-        if (ne.badHeading) r.badHeading = true
-        Object.defineProperty(out, k, { value: ne.entry, enumerable: true, writable: true, configurable: true }) // 以 defineProperty 建立,'__proto__' 亦為一般鍵
+        if (ne.badHeading) r.badHeading.add(ne.badHeading)
+        setOwnKey(out, k, ne.entry) // 套件名為 '__proto__' 者亦為一般鍵
     }
     return r
 }
@@ -194,8 +200,9 @@ export function parseWsdOpt(opt) {
     if (rd.status('fdTools') !== 'absent') throw new Error(REMOVED_FDTOOLS)
 
     const funLog = rd.funLog
+    // 同一則訊息、同一原因每行程一次
     const warn = (id, key, reason = 'invalid') => {
-        if (rd.debug) warnOnce(id, MSG[id], { fn: TAG, reason, key }, funLog)
+        if (rd.debug) warnOnce(`${id}|${reason}`, MSG[id], { fn: TAG, reason, key }, funLog)
     }
 
     // funLog 給了而非函數(或讀取拋錯):警告該鍵,警告改走 console.warn(debug 時 funLog 已於 getOptReader 內讀過,rd.status 不重讀;debug 非 true 時不呼叫,funLog 不被讀取)
@@ -214,8 +221,8 @@ export function parseWsdOpt(opt) {
     }
     rd('packageNotes', null, checkNotes, 'a plain object', 'notes only')
     if (nn === null) nn = normNotes(undefined)
-    if (nn.badEntry) warn('entry', 'packageNotes')
-    if (nn.badHeading) warn('heading', 'packageNotes')
+    for (const why of nn.badEntry) warn('entry', 'packageNotes', why)
+    for (const why of nn.badHeading) warn('heading', 'packageNotes', why)
 
     // 未宣告之鍵:不讀其值;debug 時以 Reflect.ownKeys 只列自有之字串鍵名(不取描述子、不呼叫存取器)提示一次,不含鍵名(本函數不轉傳 opt)。
     // 已移除之 fdTools(此處只可能為 undefined、null,給了已於上拒絕)為宣告過之鍵,不算未宣告
@@ -246,7 +253,7 @@ export function parseWsdOpt(opt) {
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:25:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 15:04:04 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

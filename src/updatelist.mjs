@@ -6,6 +6,7 @@
 //  不再略過;R-UPDATELIST-01)
 // (2026-12-15: npm ls 改非同步並加時限〔runTool,逾時即樹狀結束;原 spawnSync 無時限且阻塞事件迴圈〕;stderr 片段先經 maskDiagText 才寫日誌。)
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
+import mdCode from 'wsemi/src/mdCode.mjs'
 import { SELF_OWNED, PACKAGE_NOTES, SCAN_SCOPE_NOTE } from './config.mjs'
 import { runTool, timeoutMsFromEnv } from './proc.mjs'
 
@@ -82,13 +83,13 @@ const UNTRACED = {
 // name 來自掃描結果之套件名,先驗字元避免命令注入。
 // npm ls 遇問題會以非 0 結束但 stdout 仍含合法 JSON;偶發空輸出(或無法啟動、輸出超量)則重試一次。逾時不重試(同一指令卡住,再等一輪只是加倍等待),直接回逾時原因。
 // stderr 片段寫入日誌前先經 maskDiagText(遮憑證、單行化、超過 120 個 code point 者截斷並接 ...;npm 之 stderr 可能含倉庫網址帳密或權杖)
-async function npmLs(target, name, log, timeoutMs) {
+async function npmLs(target, name, log, timeoutMs, env) {
     if (!/^[@a-z0-9._/-]+$/i.test(name)) return { why: UNTRACED.name }
     for (let attempt = 0; attempt < 2; attempt++) {
         let r
         try {
             r = await runTool(`npm ls ${name} --json`, [], {
-                label: `npm ls ${name}`, timeoutMs, envName: NPM_LS_TIMEOUT_ENV, cwd: target, shell: true, maxBuffer: NPM_LS_MAX_BUFFER,
+                label: `npm ls ${name}`, timeoutMs, envName: NPM_LS_TIMEOUT_ENV, env, cwd: target, shell: true, maxBuffer: NPM_LS_MAX_BUFFER,
             })
         }
         catch (e) {
@@ -136,16 +137,16 @@ function fixEdge(path) {
 
 const label = (n) => n.root ? `主系統 package.json（${n.name}）` : n.name
 
-// 計算待更新結構(非同步:逐一以 npm ls 追引入路徑,結果順序同掃描結果之順序)。timeoutMs 為單次 npm ls 之時限(毫秒,預設 NPM_LS_TIMEOUT_DEFAULT 秒;WScanDep 傳入 npmLsTimeoutMs() 之值)
-export async function computeUpdateList(target, scan, exsbom, log = console.log, { timeoutMs = NPM_LS_TIMEOUT_DEFAULT * 1000 } = {}) {
+// 計算待更新結構(非同步:逐一以 npm ls 追引入路徑,結果順序同掃描結果之順序)。timeoutMs 為單次 npm ls 之時限(毫秒,預設 NPM_LS_TIMEOUT_DEFAULT 秒;WScanDep 傳入 npmLsTimeoutMs() 之值);env 為 npm ls 之環境變數(預設 process.env)
+export async function computeUpdateList(target, scan, exsbom, log = console.log, { timeoutMs = NPM_LS_TIMEOUT_DEFAULT * 1000, env = process.env } = {}) {
     const leaves = collectLeaves(scan, exsbom)
-        .filter((l) => !PACKAGE_NOTES[l.name]) // vue/xlsx 屬已知案例(見報告),不列入連鎖更新
+        .filter((l) => !Object.hasOwn(PACKAGE_NOTES, l.name)) // vue/xlsx 屬已知案例(見報告),不列入連鎖更新
     const byOrigin = new Map()   // originLabel -> Map(depKey -> record)
     const cascades = []          // { leaf, chainStr }
     const untraced = [] // { name, version, ids, cvss, fixed, reason }:追不出引入路徑者
 
     for (const leaf of leaves) {
-        const ls = await npmLs(target, leaf.name, log, timeoutMs)
+        const ls = await npmLs(target, leaf.name, log, timeoutMs, env)
         const paths = ls.tree ? findPaths(ls.tree, leaf.name, leaf.version) : []
         if (paths.length === 0) {
             // npm ls 遇相依問題亦帶 error 而樹仍完整,故只在查無引入路徑時才依 error 區分原因
@@ -200,7 +201,7 @@ export function buildUpdateListMd({ target, date, updateList, exsbomFailed = fal
     L.push('# 待更新套件清單')
     L.push('')
     L.push(`- 產生日期：${date}`)
-    L.push(`- 掃描目標：\`${target}\``)
+    L.push(`- 掃描目標：${mdCode(target)}`)
     L.push(`- 掃描範圍：${SCAN_SCOPE_NOTE}；本清單之引入路徑亦只含正式相依樹。`)
     L.push('')
     // ex-sbom 截圖失敗時,其判定之漏洞套件未納入(2026-10-29,Gitea #24)

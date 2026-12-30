@@ -35,7 +35,7 @@
 ### 規則
 
 1. 三工具只經 `src/scan.mjs` 之 `run` → `src/proc.mjs` 之 `runTool`(非同步 `spawn`,不經 shell,`stdio: ['ignore','pipe','pipe']`,`windowsHide`;stdout/stderr 以 Buffer 收集後 utf8 解碼,上限 64 MB,超過結束子行程並拋 `<工具> 執行錯誤: 輸出超過 … 位元組`;`spawn` 同步拋錯與 `error` 事件同樣包成 `<工具> 執行錯誤: …`).以 `exit` 判定結束(已結束者不再 taskkill,避免對已被重用之 PID 動手),其後最多再等 2 秒讓輸出串流收尾(子孫行程仍握著管道時不無限等).不得再用 `spawnSync`(`spawnSync` 之 `timeout` 只結束直接子行程、且阻塞事件迴圈).`runSyft`、`runGrype`、`runOsv`、`runScan` 因而為非同步(`runSyft` 原為同步函式,深層匯入者須 `await`).
-2. 時限為**單次執行**(osv-scanner 對 markdown 與 json 各跑一次,各自計時),由環境變數(秒,十進位正數〔可含小數、指數;不收 `0x10` 等進位寫法〕,換算後至少 1 毫秒、至多 2147483 秒;與 `W_NPM_INSTALL_TIMEOUT` 同風格,共用 `timeoutMsFromEnv`)各自調整:`W_SYFT_TIMEOUT`(預設 3600)、`W_GRYPE_TIMEOUT`(預設 1800)、`W_OSV_SCANNER_TIMEOUT`(預設 600).值不合法時於任何下載與寫入前拋錯(`WScanDep` 開頭之 `scanTimeoutsMs()`,與 `npmInstallTimeoutMs()` 同處),不靜默改用預設;`WScanDep` 之 `opt` 不含時限選項(只有報告用語,R-REPORT-TEXT-01).`runSyft`/`runGrype`/`runOsv` 之末參數 `timeoutMs` 與 `runScan` 之 `timeouts` 供內部與測試傳入(未傳時讀該工具自己的環境變數,不讀他工具的).
+2. 時限為**單次執行**(osv-scanner 對 markdown 與 json 各跑一次,各自計時),由環境變數(秒,十進位正數〔可含小數、指數;不收 `0x10` 等進位寫法〕,換算後至少 1 毫秒、至多整 2147483 秒〔含小數者亦以此為限,與文件及訊息一致,2026-12-30 sd1820〕;與 `W_NPM_INSTALL_TIMEOUT` 同風格,共用 `timeoutMsFromEnv`)各自調整:`W_SYFT_TIMEOUT`(預設 3600)、`W_GRYPE_TIMEOUT`(預設 1800)、`W_OSV_SCANNER_TIMEOUT`(預設 600).值不合法時於任何下載與寫入前拋錯(`WScanDep` 開頭之 `scanTimeoutsMs()`,與 `npmInstallTimeoutMs()` 同處),不靜默改用預設;`WScanDep` 之 `opt` 不含時限選項(只有報告用語,R-REPORT-TEXT-01).`runSyft`/`runGrype`/`runOsv` 之末參數 `timeoutMs` 與 `runScan` 之 `timeouts` 供內部與測試傳入(未傳時讀該工具自己的環境變數,不讀他工具的).
 3. 預設依實測訂定(2026-10-30,真實專案 1364 個元件、865 個頂層套件):
 
    | 工具 | 實測 | 預設 | 倍數(對實測最大值) |
