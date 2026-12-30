@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanDep.html">WScanDep</a></li></ul><h3>Global</h3><ul><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#parseWsdOpt">parseWsdOpt</a></li><li><a href="global.html#pickRegistrySettings">pickRegistrySettings</a></li><li><a href="global.html#readCallerRegistry">readCallerRegistry</a></li><li><a href="global.html#runTool">runTool</a></li><li><a href="global.html#writeRegistryNpmrc">writeRegistryNpmrc</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanDep.html">WScanDep</a></li></ul><h3>Global</h3><ul><li><a href="global.html#binCacheRoot">binCacheRoot</a></li><li><a href="global.html#clearPrevResults">clearPrevResults</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#isPackageJson">isPackageJson</a></li><li><a href="global.html#makeShotNamer">makeShotNamer</a></li><li><a href="global.html#parseWsdOpt">parseWsdOpt</a></li><li><a href="global.html#pickRegistrySettings">pickRegistrySettings</a></li><li><a href="global.html#readCallerRegistry">readCallerRegistry</a></li><li><a href="global.html#resolvePackageJson">resolvePackageJson</a></li><li><a href="global.html#runTool">runTool</a></li><li><a href="global.html#snapshotCallEnv">snapshotCallEnv</a></li><li><a href="global.html#writeRegistryNpmrc">writeRegistryNpmrc</a></li><li><a href="global.html#writeResults">writeResults</a></li></ul>
     
 </nav>
 
@@ -124,6 +124,320 @@
 
     
         <h3 class="subsection-title">Methods</h3>
+
+        
+            
+
+    
+
+    <h4 class="name" id="binCacheRoot"><span class="type-signature"></span>binCacheRoot<span class="signature">(env)</span><span class="type-signature"> &rarr; {String}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>掃描工具之快取根(絕對路徑),規則同 wsemi fsEnsureBins 之決定方式:W_BIN_CACHE 有值為 &lt;W_BIN_CACHE&gt;/w-scan-dep,否則 &lt;套件根&gt;/bin-cache。
+供取得工具之前判定其位置(assertToolsOutside);與實際取得之位置相符由 test/unit-callEnv.test.mjs 驗</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="callEnv.mjs.html">callEnv.mjs</a>, <a href="callEnv.mjs.html#line37">line 37</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>env</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>snapshotCallEnv 之回傳</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>快取根</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">String</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
+    <h4 class="name" id="clearPrevResults"><span class="type-signature"></span>clearPrevResults<span class="signature">(layout)</span><span class="type-signature"> &rarr; {Promise.&lt;void>}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>刪除上次掃描之結果:只刪本套件自己產生者(三個檔案與 pics/),fdOut 內之其他項目一律不動;不存在者略過,不建立 fdOut。
+任一項刪不掉即拋錯。三個檔名處若為資料夾,不是本套件所產生,不刪而拋錯</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="results.mjs.html">results.mjs</a>, <a href="results.mjs.html#line21">line 21</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>layout</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>resolveLayout 之回傳</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Promise.&lt;void></span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
 
         
             
@@ -332,6 +646,316 @@ test()
 
     
 
+    <h4 class="name" id="isPackageJson"><span class="type-signature"></span>isPackageJson<span class="signature">(abs, platform<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Boolean}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>既存之檔 abs 是否為 package.json。
+Windows 之檔名不分大小寫,且同一檔可有 8.3 短名(如 PACKAG~1.JSO):所給之檔名,或檔案系統所記之實際檔名,任一不分大小寫等於 package.json 即是;
+其他平台檔名分大小寫,只認所給之檔名逐字相同</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="pkgJsonPath.mjs.html">pkgJsonPath.mjs</a>, <a href="pkgJsonPath.mjs.html#line17">line 17</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+        <th>Attributes</th>
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>abs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>絕對路徑(須為既存之檔案)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>platform</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>平台,預設執行平台</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Boolean</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
+    <h4 class="name" id="makeShotNamer"><span class="type-signature"></span>makeShotNamer<span class="signature">()</span><span class="type-signature"> &rarr; {function}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>建立一次掃描用之命名函數:以「套件名@版本」得檔名 vuln-&lt;淨化後&gt;.png,同一次掃描內不重複。
+淨化為把英數、_ . @ - 以外之連續字元換成一個 _,故不同之套件可得同一檔名(如 @a/b 與 @a_b、非英數之名稱);
+Windows 之檔名不分大小寫,僅大小寫不同者亦為同一檔。與已給出之檔名重複者(不分大小寫)依序加 -2、-3…</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="shotName.mjs.html">shotName.mjs</a>, <a href="shotName.mjs.html#line9">line 9</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>(key) =&gt; 檔名</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">function</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
     <h4 class="name" id="parseWsdOpt"><span class="type-signature"></span>parseWsdOpt<span class="signature">(opt)</span><span class="type-signature"> &rarr; {Object}</span></h4>
 
     
@@ -349,7 +973,7 @@ test()
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="scanOpt.mjs.html">scanOpt.mjs</a>, <a href="scanOpt.mjs.html#line142">line 142</a>
+        <a href="scanOpt.mjs.html">scanOpt.mjs</a>, <a href="scanOpt.mjs.html#line148">line 148</a>
     </li></ul></dd>
     
 
@@ -947,6 +1571,161 @@ test()
 
     
 
+    <h4 class="name" id="resolvePackageJson"><span class="type-signature"></span>resolvePackageJson<span class="signature">(abs)</span><span class="type-signature"> &rarr; {Promise.&lt;String>}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="pkgJsonPath.mjs.html">pkgJsonPath.mjs</a>, <a href="pkgJsonPath.mjs.html#line26">line 26</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>abs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>fpIn 之絕對路徑(於入口即解析)</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>package.json 之絕對路徑(檔名照呼叫端所給)</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Promise.&lt;String></span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
     <h4 class="name" id="runTool"><span class="type-signature"></span>runTool<span class="signature">()</span><span class="type-signature"></span></h4>
 
     
@@ -960,7 +1739,7 @@ test()
     <dd class="tag-description"><ul class="dummy"><li><p>於 timeoutMs 內執行 exe(不經 shell),收集其 stdout/stderr(utf8)。
 逾時即樹狀結束並拋出「<label> 逾時(超過 …未完成),已結束 <label> 子行程樹(已脫離父子鏈之行程不在內);可設環境變數 <envName>(秒)調整時限」
 (殺樹未確認時改寫「未確認成功」與 taskkill 離開碼;錯誤物件帶 timedOut: true);
-無法啟動或輸出超過 maxBuffer 位元組拋「<label> 執行錯誤: …」。非 0 離開碼不拋錯,交呼叫端判斷(osv-scanner 有漏洞時回非 0)。
+無法啟動(spawn 同步拋錯、其後發出 error 事件、或取不到輸出管道)或輸出超過 maxBuffer 位元組拋「<label> 執行錯誤: …」。非 0 離開碼不拋錯,交呼叫端判斷(osv-scanner 有漏洞時回非 0)。
 以 exit 判定結束(已結束者不再 taskkill,避免對已被重用之 PID 動手),其後最多再等 STREAM_GRACE_MS 讓輸出串流收尾;
 不論成敗(含逾時)離開前一律卸下輸出串流,呼叫端行程不因仍握著管道之子孫行程而無法結束
 cwd 為子行程工作目錄(未給用呼叫端之 cwd);shell 為 true 時 exe 為整條指令字串、args 須為空陣列(npm 在 Windows 為 npm.cmd,須經 shell 啟動;
@@ -970,7 +1749,7 @@ cwd 為子行程工作目錄(未給用呼叫端之 cwd);shell 為 true 時 exe �
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="proc.mjs.html">proc.mjs</a>, <a href="proc.mjs.html#line102">line 102</a>
+        <a href="proc.mjs.html">proc.mjs</a>, <a href="proc.mjs.html#line104">line 104</a>
     </li></ul></dd>
     
 
@@ -1031,6 +1810,176 @@ cwd 為子行程工作目錄(未給用呼叫端之 cwd);shell 為 true 時 exe �
 
 
 
+
+
+
+        
+            
+
+    
+
+    <h4 class="name" id="snapshotCallEnv"><span class="type-signature"></span>snapshotCallEnv<span class="signature">(env<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Object}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>取一份環境變數之副本,其中 W_BIN_CACHE 與資料夾型之 W_BIN_MIRROR 依當下之工作目錄轉為絕對路徑(網址型之鏡像不動);不改動傳入者</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="callEnv.mjs.html">callEnv.mjs</a>, <a href="callEnv.mjs.html#line21">line 21</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+        <th>Attributes</th>
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>env</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>環境變數,預設 process.env</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>副本</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Object</span>
+
+
+
+    </dd>
+</dl>
+
+    
 
 
 
@@ -1218,6 +2167,189 @@ cwd 為子行程工作目錄(未給用呼叫端之 cwd);shell 為 true 時 exe �
 
 
         
+            
+
+    
+
+    <h4 class="name" id="writeResults"><span class="type-signature"></span>writeResults<span class="signature">(outDir, texts)</span><span class="type-signature"> &rarr; {Object}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>寫出三個結果檔:內容須先全部組好才呼叫,依 待更新套件.md → result.md → result.json 之次序,各以同夾暫存檔再改名之方式寫入(不會留下寫到一半之檔)。
+任一檔寫入失敗即拋錯而不寫其後者(故 result.json 存在即三檔俱全)</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="results.mjs.html">results.mjs</a>, <a href="results.mjs.html#line48">line 48</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>outDir</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>輸出資料夾(須已存在)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>texts</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>各檔之內容</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>各檔之絕對路徑</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Object</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
     
 
     
@@ -1237,7 +2369,7 @@ cwd 為子行程工作目錄(未給用呼叫端之 cwd);shell 為 true 時 exe �
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:25:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 15:04:04 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
