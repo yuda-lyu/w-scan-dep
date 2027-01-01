@@ -21,6 +21,7 @@ import { fileURLToPath } from 'url'
 import execCli from 'wsemi/src/execCli.mjs'
 import fsDownloadFileVerify from 'wsemi/src/fsDownloadFileVerify.mjs'
 import fsGetBinManifestEntry from 'wsemi/src/fsGetBinManifestEntry.mjs'
+import fsIsSameFile from 'wsemi/src/fsIsSameFile.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import nowDay2str from 'wsemi/src/nowDay2str.mjs'
 import pmRetry from 'wsemi/src/pmRetry.mjs'
@@ -352,8 +353,8 @@ async function main() {
 }
 
 
-//僅直接以node執行時進入命令列(被測試匯入時不執行)
-if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+//僅直接以node執行時進入命令列(被測試匯入時不執行); 以是否同一檔判定(wsemi fsIsSameFile), 經目錄連結、8.3短名等別稱執行者亦算
+if (fsIsSameFile(fileURLToPath(import.meta.url), process.argv[1])) {
     main()
         .catch((err) => {
             console.log(`failed: ${err && err.message ? err.message : err}`)

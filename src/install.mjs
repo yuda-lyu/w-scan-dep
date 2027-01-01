@@ -43,13 +43,13 @@ export function npmInstallEnv(env = process.env) {
     return out
 }
 
-// 讀 JSON 檔:不存在回 null;讀取失敗拋錯並帶錯誤碼;非有效 JSON 拋錯但不帶內容片段(原生 JSON.parse 之訊息含檔案內容之片段,故改經 wsemi fsReadJson,
-// 其解析失敗為固定訊息之 SyntaxError)。fsReadJson 為同步(整檔讀入,鎖定檔數 MB 級),且檔首之 BOM 會先移除一個再解析
+// 讀 JSON 檔:不存在(含上層不存在或是檔案)回 null;讀取失敗拋錯並帶錯誤碼;非有效 JSON 拋錯但不帶內容片段(原生 JSON.parse 之訊息含檔案內容之片段,
+// 故改經 wsemi fsReadJson,失敗種類取自其 state)。fsReadJson 為同步(整檔讀入,鎖定檔數 MB 級),且檔首之 BOM 會先移除一個再解析
 const readJsonIfExists = (p) => {
     const r = fsReadJson(p)
     if (!r.error) return r.success
-    if (r.error.code === 'ENOENT') return null
-    if (r.error instanceof SyntaxError) {
+    if (r.state === 'missing') return null
+    if (r.state === 'corrupt') {
         throw new Error(`安裝後 ${p} 非有效 JSON 而無法驗證掃描範圍,不輸出 scope: 'dependencies'`)
     }
     throw new Error(`安裝後無法讀取 ${p} 以驗證掃描範圍(${r.error.code || r.error.message || r.error}),不輸出 scope: 'dependencies'`)

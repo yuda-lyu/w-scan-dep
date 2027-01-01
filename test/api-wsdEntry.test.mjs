@@ -30,7 +30,7 @@ describe(`WScanDep entry (ensureBins, fetch and spawn interception)`, function()
     let cycleSpdx = fs.readFileSync('./test/fixtures/cycle.spdx.json', 'utf8')
     let ks = ['date', 'source', 'outputDir', 'scope', 'tools', 'osv', 'grype', 'exsbom', 'updateList']
     let scopeMd = '- 掃描範圍：僅 dependencies（正式相依樹，含其所附之執行檔）；devDependencies 之開發與建置工具不在範圍內'
-    let ksEx = ['ok', 'error', 'overview', 'components', 'levelSummary', 'removedRelationships']
+    let ksEx = ['ok', 'error', 'overview', 'components', 'levelSummary', 'removedRelationships', 'incomplete']
     let A = null
     let WScanDep = null
     let ensureBins = null

@@ -443,6 +443,23 @@ describe(`toolg/genBinManifest.mjs`, function() {
         assert.strict.equal(hits.length, 0, '不連網')
     })
 
+    //是否直接執行以是否同一檔判定: 經目錄連接點之路徑執行者亦進入命令列(原判為被匯入, 什麼都不做而離開碼 0)
+    it(`CLI: run through a junction of the toolg folder, the command line still runs`, function() {
+        let d = path.join(fdt, 'cli-junction')
+        fs.mkdirSync(d, { recursive: true })
+        let j = path.join(d, 'toolg')
+        fs.symlinkSync(path.resolve('toolg'), j, 'junction')
+        try {
+            let r = spawnSync(process.execPath, [path.join(j, 'genBinManifest.mjs'), '--dry-run'], { cwd: d, encoding: 'utf8', windowsHide: true })
+            assert.strict.equal(r.status, 1, r.stderr)
+            assert.strict.equal(r.stdout.trim(), 'failed: cannot read package.json: read failed (ENOENT)')
+        }
+        finally {
+            fs.rmdirSync(j)
+        }
+        assert.strict.equal(hits.length, 0, '不連網')
+    })
+
     //R-DATE-01: 未給opt.today(含''、null)時note之核對日期為執行主機本地之日曆日(YYYY-MM-DD, 年份4位補零), 每次產生清單取一次; 給了照用
     //時區由子行程之env.TZ指定, 固定「現在」之時刻(test/tools/reportDateChild.mjs, 首則log後模擬跨午夜); API仍由本檔之本機伺服器扮演
     it(`should write the local calendar date of the host, taken once, into the notes when opt.today is not given, and opt.today as given (R-DATE-01)`, async function() {

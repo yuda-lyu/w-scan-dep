@@ -18,6 +18,8 @@
 //  2) 結束後之釋放確認不再起 PowerShell(改 netstat,只影響 log 訊息);
 //  3) stopChild 先以 taskkill /F /T 樹狀結束本次子程序及其子孫。)
 // (2026-12-15 修正:ownsPortRetry 改用 wsemi pmRetry,portListeners 改用 returnDetail,stopChild 之殺樹改用 wsemi execProcessKillPidSync。)
+// (2027-01-02 修正:網頁爬取不完整者回傳 incomplete 標明〔展開未完、卡片讀不到套件名〕;工作子夾名稱之 PID 無法探測者保留;
+//  提示用之行程名稱改取 wsemi execProcessList;瀏覽器之關閉改經 w-playwright closeBrowser〔限時,卡住者結束其行程〕。)
 import { mkdtempSync } from 'node:fs'
 import { mkdir, rm, readdir, rmdir, readFile, writeFile, open, stat } from 'node:fs/promises'
 import { spawn, spawnSync } from 'node:child_process'
@@ -54,8 +56,8 @@ const READY_MS = 90000 // 每次嘗試之就緒期限(牆鐘)
 const QUERY_TIMEOUT_MS = 20000
 const QUERY_TRIES = 3
 const QUERY_RETRY_MS = 1000
-// 系統工具(netstat、netsh、tasklist)之單次時限:改前無時限(系統工具卡住則整個掃描卡住)。逾時之處置依各站:netstat 失敗即拋錯(fail-closed),
-// netsh 略過該族(只少一份保留埠段,bind 失敗即換埠),tasklist 回空表(只影響提示訊息)
+// 系統工具(netstat、netsh、行程清單查詢)之單次時限:改前無時限(系統工具卡住則整個掃描卡住)。逾時之處置依各站:netstat 失敗即拋錯(fail-closed),
+// netsh 略過該族(只少一份保留埠段,bind 失敗即換埠),行程清單回空表(只影響提示訊息)
 const SYS_TOOL_MS = 30000
 
 // netstat -ano 之 TCP 監聽列 → Map<port, Set<pid>>,只供選埠(listeningPorts)之全表快照。監聽列只以外部位址 0.0.0.0:0/[::]:0 判定,
@@ -223,16 +225,14 @@ export function exitReasonFromLog(text, { after = 20, maxChars = 1500 } = {}) {
     return s
 }
 
-// 一次 tasklist 取得 PID → 映像名稱(只用於提示)。執行失敗、逾時或非 0 離開碼回空表:其部分輸出(如逾時前已寫出者)不完整,不採用
+// 一次查得 PID → 映像名稱(wsemi execProcessList,只用於提示)。查詢失敗、逾時回空表
 function processNames() {
-    const r = spawnSync(join(SYS32, 'tasklist.exe'), ['/FO', 'CSV', '/NH'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: SYS_TOOL_MS })
-    const map = new Map()
-    if (r.error || r.status !== 0) return map
-    for (const line of r.stdout.split(/\r?\n/)) {
-        const m = line.match(/^"([^"]*)","(\d+)"/)
-        if (m) map.set(Number(m[2]), m[1])
+    try {
+        return new Map(execProcessList({ useSync: true, timeout: SYS_TOOL_MS }).map((p) => [p.pid, p.name]))
     }
-    return map
+    catch {
+        return new Map()
+    }
 }
 
 function describeOccupants(busy, ports) {
@@ -428,10 +428,13 @@ export async function startExSbom(exe, cwd, log = console.log, opt = {}) {
 
 // 建立者(pid)是否仍在使用該子夾。建立者為本行程者,以 active(本行程正在使用之子夾名稱)為準;
 // 為他行程者:行程不存在即否;同號行程存在而啟動於子夾建立之後者,為 PID 重用,亦否;
-// 查不到行程清單、啟動時刻或建立時刻者保守視為仍在使用。listProcess 每次清除至多查一次(僅於有此需要時)
+// PID 無法探測、查不到行程清單、啟動時刻或建立時刻者保守視為仍在使用。listProcess 每次清除至多查一次(僅於有此需要時)
 async function isWorkInUse(fd, pid, getStartMs, active) {
     if (pid === process.pid) return active.has(basename(fd))
-    // wsemi isPidAlive:無效 PID(0、超出範圍)不探測而回 false;只有「無此行程」判為不在,其餘錯誤保守視為仍在
+    // 非 1～2147483647 之 PID(如 0)不是任何行程之編號(本套件不產生此種名稱):建立者是否仍在無從判斷,保留。
+    // wsemi isPidAlive 對這類值不探測而回 false,不可據以判為「已不在」
+    if (!(pid >= 1 && pid <= 2147483647)) return true
+    // 只有「無此行程」判為不在,其餘錯誤保守視為仍在
     if (!isPidAlive(pid)) return false
     const startMs = await getStartMs(pid)
     if (!Number.isFinite(startMs)) return true
@@ -487,7 +490,9 @@ async function waitModalReady(page) {
     await delay(500) // 收尾 render 穩定
 }
 
-// 主流程:回傳 { baseUrl, port, scannedPath, overviewShot, componentShots:[{name,version,ids,shot}], summary, removedRelationships }
+// 主流程:回傳 { baseUrl, port, scannedPath, overviewShot, componentShots:[{name,version,ids,shot}], summary, removedRelationships, incomplete }
+// incomplete 為網頁爬取不完整之原因 [{ reason, count }](清單與截圖可能不全,已截得者照用;完整者為 []):
+//   'expand-failed'=仍有 count 個「顯示所有」未展開(點擊無效或超過嘗試次數);'unnamed-card'=有 count 張漏洞卡片讀不到套件名而未截圖
 // opt.workRoot 必填(ex-sbom 工作目錄之根,WScanDep 傳 fdOut/exsbom-work);opt.env 為 ex-sbom 之環境變數(預設 process.env);opt.snapshot、opt.onReady、
 // opt.breakCycles(false 時不剔除循環,重現 ex-sbom 之原缺陷)供測試。
 // 失敗即 reject;此前已算出之剔除清單附於錯誤物件之 removedRelationships
@@ -502,8 +507,16 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
 
     let ex
     let browser
+    let pmPid = null
     let aborted = false
     let removed = null
+
+    // 限時關閉瀏覽器(w-playwright closeBrowser,不拋錯):卡住者結束其行程,不使掃描停在此處
+    const closeChrome = async () => {
+        const r = await wpw.closeBrowser(browser, { pid: await pmPid })
+        if (r !== 'closed') log(`[ex-sbom] 警告:瀏覽器未於時限內正常關閉(${r})`)
+    }
+
     try {
         // 上傳前剔除構成循環之關係(見 breakDependencyCycles);有剔除時上傳本次子夾內之副本(檔名不變),原檔不動
         let uploadPath = spdxPath
@@ -511,7 +524,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
             // 解析失敗之訊息為固定詞彙:原生 JSON.parse 之訊息帶 SBOM 內容之片段,不寫進對外之錯誤(經 wsemi fsReadJson;同步整檔讀入,檔首 BOM 先移除一個)
             const rj = fsReadJson(spdxPath)
             if (rj.error) {
-                const why = rj.error instanceof SyntaxError ? '非有效 JSON' : `讀取失敗(${rj.error.code || rj.error.message || rj.error})`
+                const why = rj.state === 'corrupt' ? '非有效 JSON' : `讀取失敗(${rj.error.code || rj.error.message || rj.error})`
                 throw new Error(`無法讀取或解析 SBOM(${spdxPath}):${why}`)
             }
             const r = breakDependencyCycles(rj.success)
@@ -556,10 +569,12 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
             // 一律經 w-playwright(不直接用 playwright):其於每次啟動之命令列恰給一個 --disable-features(含守門功能),
             // 防止 Chromium 系瀏覽器每啟動一次即替目前 Windows 使用者以錯誤密碼呼叫一次 LogonUser 而累計鎖定帳號(使用端回報)。
             browser = await wpw.launchChromium({ headless: true })
+            pmPid = wpw.getBrowserPid(browser) // 主行程識別碼(不拋錯,取不到為 null);卡住之後即取不到,故啟動後隨即取得
             if (aborted) {
-                await browser.close().catch(() => {}) // 啟動瀏覽器期間已中止:finally 先跑完了,自行關閉
+                await closeChrome() // 啟動瀏覽器期間已中止:finally 先跑完了,自行關閉
                 throw new Error('aborted')
             }
+            await pmPid
             const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
             const page = await context.newPage()
             log('[ex-sbom] 已啟動獨立無頭瀏覽器(全新臨時 profile,不使用使用者身份資料)')
@@ -619,6 +634,9 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
                 await delay(300)
             }
             await delay(500)
+            // 仍有「顯示所有」者,該層排在後面之套件未展開而不在下方卡片之列
+            const unexpanded = await page.locator('button:has-text("顯示所有")').count()
+            if (unexpanded) log(`[ex-sbom] 警告:仍有 ${unexpanded} 個「顯示所有」未展開,漏洞套件清單可能不全`)
 
             // 收集所有「自身有漏洞」之紅色套件卡片
             const redCards = page.locator('#tab-content .bg-red-50.cursor-pointer')
@@ -628,6 +646,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
             const componentShots = []
             const shotNameOf = makeShotNamer()
             const seen = new Set()
+            let unnamed = 0
             for (let i = 0; i < count; i++) {
                 const card = redCards.nth(i)
                 await card.scrollIntoViewIfNeeded().catch(() => {})
@@ -651,7 +670,11 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
                 })
 
                 const key = `${meta.name}@${meta.version}`
-                if (!seen.has(key) && meta.name) {
+                if (!meta.name) {
+                    unnamed++
+                    log(`[ex-sbom] 警告:第 ${i + 1} 張漏洞卡片讀不到套件名,未截圖,漏洞套件清單可能不全`)
+                }
+                else if (!seen.has(key)) {
                     seen.add(key)
                     const shot = join(shotsDir, shotNameOf(key))
                     const modalCard = page.locator('#component-modal > div')
@@ -672,7 +695,10 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
                 const who = describeOccupants(new Map([[ex.port, own.set]]), [ex.port]).join('')
                 throw new Error(`截圖完成時埠 ${ex.port} 之監聽者已非本次 ex-sbom(PID ${ex.child.pid};現為 ${who || '無'}),本次截圖作廢`)
             }
-            return { baseUrl, port: ex.port, scannedPath: lg.scannedPath, overviewShot, componentShots, summary, removedRelationships: removed ?? [] }
+            const incomplete = []
+            if (unexpanded) incomplete.push({ reason: 'expand-failed', count: unexpanded })
+            if (unnamed) incomplete.push({ reason: 'unnamed-card', count: unnamed })
+            return { baseUrl, port: ex.port, scannedPath: lg.scannedPath, overviewShot, componentShots, summary, removedRelationships: removed ?? [], incomplete }
         })()
         flow.catch(() => {})
         try {
@@ -692,7 +718,7 @@ export async function captureExSbom(exsbomExe, spdxPath, shotsDir = SHOTS_DIR, l
     finally {
         // 各步只記錄、不拋錯,不遮蔽原錯誤
         aborted = true
-        if (browser) await browser.close().catch(() => {})
+        if (browser) await closeChrome()
         if (ex) {
             const gone = await stopChild(ex).catch(() => false)
             // 釋放確認只影響 log 訊息,不起 PowerShell(清理路徑上之阻塞與逾時皆無益):子程序已結束時其監聽 socket 已由作業系統關閉,

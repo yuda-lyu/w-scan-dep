@@ -51,8 +51,7 @@
 
 ## 已知缺口與待辦
 
-- (2026-12-30 sd1820)每個被標注之套件各起一次 `npm ls`,標注多時耗時隨之增加;本輪不改(回饋 #39,README〈已知限制〉).
-- (2026-12-30 sd1820)`result.md` 之 ex-sbom log 摘錄以固定三個反引號之程式碼區塊呈現,log 含同長之反引號列時區塊會提早結束;只影響該段之排版.
+- (2027-01-02 sd2013)追引入路徑:風險套件二個以上時 `npm ls --all` 一次取回,查無者才逐套件查詢;樹中查無之套件多時耗時仍隨之增加(R-UPDATELIST-02).
 - (2026-12-16 sd1221b,外審發現、判定不在防護範圍)`fdOut` 下之 `test`、`scan`、`exsbom-work` 預先被置為 junction／符號連結時,固定檔名之寫入與刪除落到連結目標(`pics` 只移除連結本身);`fdOut` 由呼叫端選定,README〈使用〉節寫明須為專用資料夾(R-PATH-PARAM-01 已知限制).
 - (2026-12-16 sd1221b)`taskkill /T` 追不到中間父行程已先結束之後代;本套件只在訊息寫明、不另以工作物件(job object)包住子行程樹.
 - **(2026-12-15 sd1221 起)連網整合測試本輪未跑**:`test/WScanDep.test.mjs` 之完整掃描與 `captureExSbom` 上傳 SBOM 各案、`test/api-scanScope.test.mjs`(真 `npm install`)須由可連網之輪次跑(其不連網之 5 案已離線跑過)。
@@ -61,7 +60,7 @@
 
 - **`dist/` 為 2026-12-04 排程第 877 項所建,未含第 894 項之 `src` 改動**(含 `fdOut` 拒收與掃描結果解析失敗即失敗);`docs/dist/` 亦同,由發布流程(`script.txt`)重產,**不可跳過建置直接發布**.
 - 第 894 項後之**連網整合測試尚未跑**(完整掃描、`captureExSbom` 上傳案、`api-scanScope`):該輪禁止對外請求;下一個可連網之輪次(或發布前全套)須跑.
-- ex-sbom 網頁爬取之完整性無法確認時仍照常交付(「顯示所有」點擊失敗、紅卡讀不到名稱、卡片樣式改版;R-UPDATELIST-01 站點表),裁定(2026-12-30 主控):不作廢截圖,另案改為於 `result.json` 與報告註明清單可能不全;須以真 ex-sbom 網頁驗證.
+- ex-sbom 網頁爬取不完整(「顯示所有」點了仍在、紅卡讀不到名稱)者照常交付並於 `result.json` 之 `exsbom.incomplete`、`result.md`、`待更新套件.md` 註明(2027-01-02 sd2013);卡片樣式改版使紅卡 0 張仍無法分辨.以替身網頁驗證,未以真 ex-sbom 網頁驗證.
 - 報告〈掃描資訊〉固定寫版本「取自執行當下之主幹清單」,退回套件內基準清單時該句不實(範圍外,未改).
 - 截圖測試(`WScanDep.test.mjs` 之 `captureExSbom` 組約 8 案)每案各啟動一次 headless shell;`captureExSbom` 無注入瀏覽器之接縫,同檔共用須改 API,本輪未改(headless shell 不觸發錯誤密碼計數,屬效能選做).
 - git 歷史與已發布之 npm 版本仍含 2026-11-06(sd330)前之舊預設文字(使用端之系統名與 vue 現況規劃),無法由本套件消除(現行 `src`、`dist` 不含)。
@@ -88,6 +87,8 @@
 ## 最近一次驗證
 
 - 較早之歷輪紀錄 21 段已移至 `sgud/state/state_rounds_20261222.md`(只搬移、未改寫;需要某輪之細節時以代號或日期 Grep 該檔,不必整份讀入).
+
+2027-01-02(任務 sd2013 修正輪;1.0.97 之後、發布前):來源即 `<fdOut>/test/package.json` 者先拒、排隊前即檢測輸入、元件清單固定次序、ex-sbom 爬取不完整者標明、追引入路徑改一次取回、報告程式碼區塊與行內程式碼(R-PKGJSON-SAME-01、R-SHOT-ORDER-01、R-UPDATELIST-02、R-OUT-QUEUE-01、R-REPORT-CODE-01;M57、M80、M89、M129、M131、M148).**離線全套(`W_BIN_OFFLINE=1`、斷網守門)838 過 0 紅,另 `WScanDep.test.mjs` 離線 5 案過**;變異檢查見主控任務報告;截圖用瀏覽器之關閉已限時(R-EXSBOM-CLOSE-01,`w-playwright` ^1.0.23 之 `closeBrowser`);`wsemi` ^1.9.137;其後加入關閉時限並升依賴,**全套(含需連網之完整掃描、`captureExSbom` 上傳案與 `api-scanScope`)858 過 0 紅**;另以一個小專案實跑一次掃描:3 個被標注之套件皆有截圖且與檔名相符,`exsbom.incomplete` 為空陣列.
 
 2026-12-30(任務 sd1820 外審修正輪,併工具清單升版 grype v0.124.0、osv-scanner v2.8.1;1.0.96 之後、發布前):**全套(含需連網之 `WScanDep.test.mjs` 與 `api-scanScope.test.mjs`,真 npm install、syft、grype、osv-scanner、ex-sbom)824 通過/0 失敗/0 略過**(2026-12-30 15:03);逐項還原 34 項皆轉紅;變異檢查只及於 `callEnv`、`pkgJsonPath`、`results`、`shotName`、`scanOpt`、`report` 六檔:222 個中 220 個被偵測(含 2 個逾時,及補斷言後轉紅之 4 個)、2 個等價,其餘 `src` 檔未做;新舊版以 377 組輸入對拍,結果相同;以新版工具對同一小專案連掃兩次皆成功,`result.md` 與 `待更新套件.md` 相同,`result.json` 只差 `exsbom.components` 之順序(來自 ex-sbom).
 

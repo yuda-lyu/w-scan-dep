@@ -468,21 +468,24 @@ describe('exsbom cleanStaleWork', function() {
         await cleanStaleWork(path.join(root, 'not-exist'), () => {})
     })
 
-    //SD-B5/第8項: 建立者是否仍在改經 wsemi isPidAlive; 無效 PID(0、超出範圍)不探測、不當作「建立者仍存在」
-    //(process.kill(0, 0) 探測的是行程群組而永遠回存在: 名為 0-xxxxxx 之夾將永不被清)
-    it('建立者 PID 為 0 或超出範圍之子夾不當作「建立者仍存在」而清除;本行程使用中者不動', async function() {
+    //2027-01-02: 名稱所記之 PID 無法探測(0、超出 2147483647)者, 建立者是否仍在無從判斷, 保留(本套件不產生此種名稱);
+    //下限值 1 與上限值 2147483647 本身可探測(該行程不存在; Windows 之行程編號為 4 之倍數)而照清
+    it('建立者 PID 為 0 或超出範圍之子夾無從判斷而保留;下限與上限值之不存在行程照清;本行程使用中者不動', async function() {
         let zero = path.join(root, '0-abcdef')
         let huge = path.join(root, '99999999999999999999-abcdef')
+        let over = path.join(root, '2147483648-abcdef')
+        let min = path.join(root, '1-abcdef')
+        let max = path.join(root, '2147483647-abcdef')
         let alive = path.join(root, `${process.pid}-mnopqr`)
-        for (let d of [zero, huge, alive]) {
+        for (let d of [zero, huge, over, min, max, alive]) {
             fs.mkdirSync(d, { recursive: true })
             fs.writeFileSync(path.join(d, 'x.txt'), 'x')
         }
         let logs = []
         await cleanStaleWork(root, (m) => logs.push(m), { active: new Set([path.basename(alive)]) })
-        assert.strict.ok(!fs.existsSync(zero), 'PID 0 非有效之建立者')
-        assert.strict.ok(!fs.existsSync(huge), '超出範圍之 PID 非有效之建立者')
-        assert.strict.ok(fs.existsSync(path.join(alive, 'x.txt')), '使用中者不動')
+        for (let d of [zero, huge, over, alive]) assert.strict.ok(fs.existsSync(path.join(d, 'x.txt')), path.basename(d))
+        assert.strict.ok(!fs.existsSync(min), '下限值之不存在行程')
+        assert.strict.ok(!fs.existsSync(max), '上限值之不存在行程')
         assert.strict.deepStrictEqual(logs, [])
     })
 

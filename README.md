@@ -73,6 +73,8 @@ test()
 
 > ex-sbom 截圖失敗：ex-sbom 之任何失敗(啟動失敗、截圖期間意外結束、分析 SBOM 失敗等)只作廢截圖，`WScanDep` 仍回傳 `'ok'` 並寫出 syft、grype、osv-scanner 之結果；`result.json` 之 `exsbom.ok` 為 `false`、`exsbom.error` 為原因(截圖期間意外結束時附 `ex-sbom.log` 中 `fatal error`／`panic` 及其後數行，總長至多約 1500 字)，`fdOut/pics` 刪除，`result.md` 註明「ex-sbom 截圖失敗」並附原因與摘錄，`待更新套件.md` 註明未納入 ex-sbom 之判定。是否採用無截圖之結果由呼叫端決定。
 
+> ex-sbom 網頁爬取不完整：漏洞套件清單與截圖自 ex-sbom 網頁逐一取得。有「顯示所有」按鈕點了仍在(該層排在後面之套件未展開)或有漏洞卡片讀不到套件名(未截圖)時，清單與截圖可能不全；已取得者照常寫出(`exsbom.ok` 仍為 `true`)，`result.json` 之 `exsbom.incomplete` 列出原因 `[{ reason, count }]`(`reason` 為 `'expand-failed'`(仍未展開之按鈕數)或 `'unnamed-card'`(未截圖之卡片數))，完整者為 `[]`，截圖失敗者(`ok` 為 `false`)為 `null`；`result.md` 之 ex-sbom 段與 `待更新套件.md` 亦附註。`exsbom.components` 依套件名(碼元次序)、版本(含三段版本號者依數值)排序，次序與網頁卡片之排列及執行主機之語系無關。
+
 > ex-sbom v0.2.0 之限制與本套件之處置：ex-sbom 計算相依層級(上游 `internal/service/sbom/spdx_sbom.go` 之 `getSpdxDependencyDepthMap`)時不記錄已走過之節點，SBOM 之相依關係含循環(npm 常見，如 `es-abstract` 與 `string.prototype.trim` 互相依賴)即無限遞迴，以 `fatal error: stack overflow` 結束。本套件於交給 ex-sbom 前，在 SBOM 之副本中剔除構成循環之關係(依 ex-sbom 之建圖以深度優先找出回邊；syft 原檔不動，grype 與 osv-scanner 不受影響，只影響拓撲截圖之層級)，剔除者列於 `result.json` 之 `exsbom.removedRelationships`(`[{ from, to, relationshipType, spdxElementId, relatedSpdxElement }]`，表示原 SBOM 中「from relationshipType to」之關係；無循環為 `[]`，截圖失敗且尚未算出時為 `null`)，`result.md` 亦附註。此缺陷不向上游回報，由本套件繞過。
 
 > npm install 時限：全新安裝相依之 `npm install` 預設 20 分鐘未完成即結束整個安裝子行程樹並 reject(訊息含「npm install 逾時」)；以環境變數 `W_NPM_INSTALL_TIMEOUT=<秒>` 調整(正數，可含小數，至多 2147483；值不合法時於任何下載與寫入前 reject)。
@@ -87,7 +89,7 @@ test()
 > | grype | `W_GRYPE_TIMEOUT` | 1800 秒(30 分鐘) | 首次執行須下載漏洞資料庫，實測冷資料庫 86 秒、其後約 3 秒；網路慢時請調高 |
 > | osv-scanner | `W_OSV_SCANNER_TIMEOUT` | 600 秒(10 分鐘) | 對 markdown 與 json 各跑一次，各自計時；實測每次 3.5 秒內(需連 osv.dev) |
 
-> 路徑參數與掃描結果之判定：`fpIn`、`fdOut` 須為非空字串、非純空白、不含 NUL，否則於任何下載、讀取、刪除與寫入前 reject(`invalid fpIn: …`／`invalid fdOut: …`)。grype、osv-scanner 以成功之離開碼結束而結果檔讀不到或無法解析時 reject(訊息含「結果解析失敗」)、不寫出 `result.*`，不會以空清單呈現為無漏洞；osv-scanner 兩次皆離開碼 128(SBOM 無可掃描之套件、無輸出檔)為合法之無結果。`fpIn` 為 `package.json` 檔或含該檔之資料夾；Windows 之檔名不分大小寫，故 `PACKAGE.JSON` 等寫法與其 8.3 短名(如 `PACKAG~1.JSO`)亦收。來源檔可為唯讀：`fdOut/test` 內之複本一律可寫，來源檔之內容與屬性皆不改動。
+> 路徑參數與掃描結果之判定：`fpIn`、`fdOut` 須為非空字串、非純空白、不含 NUL，否則於任何下載、讀取、刪除與寫入前 reject(`invalid fpIn: …`／`invalid fdOut: …`)。grype、osv-scanner 以成功之離開碼結束而結果檔讀不到或無法解析時 reject(訊息含「結果解析失敗」)、不寫出 `result.*`，不會以空清單呈現為無漏洞；osv-scanner 兩次皆離開碼 128(SBOM 無可掃描之套件、無輸出檔)為合法之無結果。`fpIn` 為 `package.json` 檔或含該檔之資料夾；Windows 之檔名不分大小寫，故 `PACKAGE.JSON` 等寫法與其 8.3 短名(如 `PACKAG~1.JSO`)亦收。來源檔可為唯讀：`fdOut/test` 內之複本一律可寫，來源檔之內容與屬性皆不改動。來源檔不可就是 `<fdOut>/test/package.json`(該資料夾為隔離安裝目標，其 `node_modules`、`package-lock.json` 與 `.npmrc` 會被刪除改寫)：以大小寫不同、`..`、目錄連接點、硬連結或 8.3 短名指向同一檔者亦同，無法判定是否同一檔者亦拒，於任何下載、刪除與寫入前 reject。上述輸入檢測(含快取位置)於呼叫當下即開始，不等同一 `fdOut` 之前一次掃描，無效者立即 reject。
 
 > 呼叫當下定案：路徑參數、`opt` 與環境變數皆於呼叫 `WScanDep` 當下讀畢，相對路徑(`fpIn`、`fdOut`、`W_BIN_CACHE`、資料夾型之 `W_BIN_MIRROR`)依當下之工作目錄解析；呼叫後再改 `process.env` 或工作目錄，不影響該次掃描(含其所啟動之 npm 與掃描工具之環境)。例外：截圖用瀏覽器由 `w-playwright` 啟動，其所讀之環境變數(`PLAYWRIGHT_BROWSERS_PATH` 等)依其說明，不在此列。
 
@@ -97,7 +99,7 @@ test()
 
 > 追不出引入路徑之套件：被標注而追不出引入路徑者(`npm ls` 失敗或查無，含非 npm 之元件)列於 `待更新套件.md` 之〈無法追出引入路徑之套件〉與 `result.json` 之 `updateList.untraced`，須人工確認；清單有此節時不代表其餘漏洞無需處理。
 
-> 引入路徑查詢之時限：產生 `待更新套件.md` 時，每個被標注之套件各跑一次 `npm ls <套件名> --json`(非同步，不阻塞事件迴圈)，**單次**預設 60 秒未完成即結束該 `npm ls` 之整個子行程樹，該套件改列入〈無法追出引入路徑之套件〉(原因為固定詞彙 `npm ls 逾時未完成（可設環境變數 W_NPM_LS_TIMEOUT 調整時限）`)，日誌記兩行(第一行取自 `runTool` 之逾時訊息：寫明單次時限、子行程樹是否確認已結束——殺樹未確認成功時如實寫出 `taskkill` 離開碼〔`taskkill` 本身逾時或無法啟動時為 `null`〕，不聲稱已結束——與可設之環境變數；第二行記該套件追不出引入路徑與上列原因；不重試)，不中止整個掃描、不影響其餘套件與結果檔之順序；以環境變數 `W_NPM_LS_TIMEOUT=<秒>` 調整(正數，可含小數，至多 2147483；值不合法時於任何下載與寫入前 reject，同 `W_NPM_CONFIG_TIMEOUT`)。`npm ls` 失敗時寫入日誌之 stderr 片段(超過 120 個字元〔code point〕者截斷並另接 `...`，最長 123)先單行化(控制字元換成 `?`)並遮罩憑證樣式(網址帳密、`token=` 類鍵值對、Bearer；經 wsemi `maskDiagText`)。套件名含 npm 套件名以外之字元者不執行 `npm ls`(命令注入之防護不變，直接列入無法追出者)。
+> 引入路徑查詢之時限：產生 `待更新套件.md` 時，被標注而可查詢之套件二個以上者先跑一次 `npm ls --all --json` 取回整棵相依樹、於記憶體追各套件之路徑；取不到(逾時、輸出不是 JSON)或樹中查無之套件才逐一跑 `npm ls <套件名> --json`(只有一個時直接逐套件查詢)，結果與原因同逐套件查詢。皆非同步、不阻塞事件迴圈，**單次**預設 60 秒未完成即結束該 `npm ls` 之整個子行程樹；逐套件查詢逾時者該套件列入〈無法追出引入路徑之套件〉(原因為固定詞彙 `npm ls 逾時未完成（可設環境變數 W_NPM_LS_TIMEOUT 調整時限）`)，日誌記兩行(第一行取自 `runTool` 之逾時訊息：寫明單次時限、子行程樹是否確認已結束——殺樹未確認成功時如實寫出 `taskkill` 離開碼〔`taskkill` 本身逾時或無法啟動時為 `null`〕，不聲稱已結束——與可設之環境變數；第二行記該套件追不出引入路徑與上列原因；不重試)，不中止整個掃描、不影響其餘套件與結果檔之順序；以環境變數 `W_NPM_LS_TIMEOUT=<秒>` 調整(正數，可含小數，至多 2147483；值不合法時於任何下載與寫入前 reject，同 `W_NPM_CONFIG_TIMEOUT`)。`npm ls` 失敗時寫入日誌之 stderr 片段(超過 120 個字元〔code point〕者截斷並另接 `...`，最長 123)先單行化(控制字元換成 `?`)並遮罩憑證樣式(網址帳密、`token=` 類鍵值對、Bearer；經 wsemi `maskDiagText`)。套件名含 npm 套件名以外之字元者不執行 `npm ls`(命令注入之防護不變，直接列入無法追出者)。
 
 > 服務埠：ex-sbom 自 18080 起自動選用 18080～18180 中第一個可用之埠，不需關閉占用 8080 之程式。同時掃描多個專案時，須用不同之 `fdOut`；同一 node 程序內對同一 `fdOut` 之多次呼叫自動依呼叫次序先後執行(見〈已知限制〉)。就緒須確認「該埠之監聽者恰為本次啟動之 ex-sbom」(只認頁面標題會連到同埠並存之他服務)，確認經 `wsemi` 之 `execProcessPortPids`(同步模式；Windows 為 `netstat` 與 `Get-NetTCPConnection` 取聯集)，每次約 1 秒；查詢本身失敗時不當成「沒人占用」，而是中止啟動(ex-sbom 之失敗只作廢截圖，見下)。
 
@@ -255,6 +257,7 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 - **離線**：於可連網之機器以同版 `w-playwright` 執行 `ensureChromium()`，把 Playwright 之瀏覽器資料夾(Windows 預設 `%LOCALAPPDATA%\ms-playwright` 內之 `chromium_headless_shell-<修訂號>` 等，修訂號查法見上)複製到目標機，並以環境變數 `PLAYWRIGHT_BROWSERS_PATH` 指向該資料夾。**此變數須在載入本套件前設定**(Playwright 於模組載入時決定瀏覽器目錄，執行期改動不生效)。
 - **一律加入之守門參數與原因**：Windows 上 Chromium 153 起，每啟動一個新的瀏覽器根行程，即以無效密碼替目前使用者呼叫一次 `LogonUser`(安全性紀錄 4625、錯誤密碼次數 +1；本機原則 10 分鐘內 10 次即鎖定帳號)。停用 Chromium 功能 `AutofillAiWalletPrivatePasses` 即不再發生。`w-playwright` 於每次啟動之命令列**恰給一個** `--disable-features`(Playwright 預設清單＋`AutofillAiWalletPrivatePasses`＋呼叫端自給者)，並去掉 Playwright 預設之那一串；不提供停用之選項。本套件使用之 headless shell 本身不觸發此行為(無頭，錯誤密碼次數增量 0)，守門參數仍一律加入。
 - **不支援之環境變數**：`PWDEBUG` 為 inspector 模式之值、`SELENIUM_REMOTE_URL` 有值時，`w-playwright` 拒絕啟動(會使守門失效)，ex-sbom 截圖即失敗(見上)。可設環境變數 `W_PLAYWRIGHT_LOGON_GUARD=1` 啟用 `w-playwright` 之執行期登入守門，細節見其說明；本套件啟動之 headless shell 不受其檢查。
+- **瀏覽器卡住時**：截圖結束後之關閉有時限(約 10 秒)，逾時即結束該瀏覽器之行程並記一列日誌，已取得之截圖與各結果檔照常寫出。
 - 接線測試：`test/api-wsdEntry.test.mjs` 以 `wpw.setBrowserTypeForTest` 斷言截圖之瀏覽器經 `w-playwright` 啟動且選項含守門；`test/unit-pwOnly.test.mjs` 斷言 `src`、`test`、`toolg` 無 `playwright`／`playwright-core` 之直接匯入，且 `package.json` 不宣告之。
 
 ## 測試之網路需求
@@ -270,9 +273,21 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 ## 已知限制
 
 - **同一 `fdOut` 不可由不同行程同時掃描**：`fdOut` 下之資料夾與檔名固定，兩個行程(或同一行程之不同 worker 執行緒)同時對同一 `fdOut` 掃描時，會互相刪除對方之安裝與結果。本套件只在同一執行緒內排隊：對同一 `fdOut`(以實體位置辨識，相對與絕對、大小寫不同、經連結指向同一處者皆視為同一個)之多次呼叫依呼叫次序先後執行，前一次失敗不影響後一次；不同 `fdOut` 可同時掃描。以排程或多個行程執行者，請各用不同之 `fdOut`，或由呼叫端確保不同時執行。
-- **每個被標注之套件各執行一次 `npm ls`**：產生 `待更新套件.md` 之耗時隨被標注之套件數增加(單次時限見〈引入路徑查詢之時限〉)。
+- **追引入路徑之 `npm ls`**：樹中查無之套件(如非 npm 之元件)仍各跑一次 `npm ls`，產生 `待更新套件.md` 之耗時隨此類套件數增加；取回整棵樹之 `npm ls` 永不結束者，另多等一次時限才改逐套件查詢(見〈引入路徑查詢之時限〉)。
 
 ## Breaking changes
+
+### 來源即輸出資料夾內之 package.json 者拒絕、輸入檢測於排隊前、套件清單排序、爬取不完整之標明(晚於 1.0.97，2027-01-02)
+
+`WScanDep` 之簽章、回傳值、輸出檔之檔名、`bin/manifest.json` 與掃描工具之版本不變。下列為可觀察之差異：
+
+- **`fpIn` 不可為 `<fdOut>/test/package.json`**：改前照常執行，就地刪除該資料夾之 `node_modules`、`package-lock.json`、改寫 `.npmrc` 後重裝；改後 reject。**使用端**：請改用他處之 `fdOut`。
+- **輸入檢測先於排隊**：同一 `fdOut` 有掃描進行中時，`fpIn` 無效(找不到檔、快取位置不當等)之呼叫，改前要等前一次結束才 reject，改後立即 reject。有效之呼叫依呼叫次序執行，不變。
+- **`result.json` 之 `exsbom.components` 依套件名、版本排序**：改前依網頁卡片之次序。**使用端**：不可依賴原次序。
+- **`result.json` 之 `exsbom` 新增 `incomplete`**：鍵依序為 `ok`、`error`、`overview`、`components`、`levelSummary`、`removedRelationships`、`incomplete`(見上方〈ex-sbom 網頁爬取不完整〉)。深層匯入 `src/exsbom.mjs` 之 `captureExSbom` 者：回傳新增 `incomplete`。
+- **`result.md` 之 ex-sbom 失敗原因以行內程式碼呈現**，結束前之輸出摘錄所用之程式碼區塊其圍欄長度依內容調整；摘錄含三個以上之反引號時，改前區塊提早結束、其後之章節併入區塊，改後顯示完整。
+- **截圖用瀏覽器之關閉有時限**：改前瀏覽器卡住時 `WScanDep` 不結束；改後約 10 秒即結束該瀏覽器之行程，結果照常寫出。**使用端**：不需調整。
+- **追引入路徑改為一次取回相依樹**：可查詢之風險套件二個以上時先跑一次 `npm ls --all --json`，查無者才逐套件查詢；三個結果檔之內容與改前相同，`npm ls` 之執行次數與日誌不同。深層匯入 `src/updatelist.mjs` 之 `computeUpdateList` 並自行替身 `npm ls` 者：須一併回應 `--all`。
 
 ### 重跑先刪上次結果、結果檔之寫出次序、路徑與環境變數於呼叫當下定案、報告原樣輸出(晚於 1.0.96，2026-12-30)
 
@@ -290,7 +305,7 @@ await wpw.ensureChromium() //取得 headless shell(已存在即不重複下載)
 - **來源 `package.json` 為唯讀時可重跑**：改前，唯讀屬性隨複製帶到 `fdOut/test`，第二次掃描即因無法覆寫而失敗；改後複本一律可寫。
 - **`待更新套件.md` 之列入判定只看說明表本身之套件名**：名稱與 JavaScript 物件內建成員相同之套件(如 `constructor`)照常列入。
 - **截圖檔名不重複**：改前，不同套件之截圖檔名淨化後相同，或僅大小寫不同者，後者覆蓋前者；改後重複者依序加 `-2`、`-3`。**使用端**：截圖檔名一律取自 `result.json` 之 `exsbom.components`，不自行由套件名組出；沒有重複者檔名不變。
-- **報告與清單中以行內程式碼呈現之路徑等外部值**，內容含反引號者改用較長之反引號圍住，顯示完整；不含反引號者輸出不變。
+- **報告與清單中以行內程式碼呈現之路徑等外部值**，內容含反引號者改用較長之反引號圍住，顯示完整；不含反引號與換行類字元者輸出不變。
 - **子行程無法啟動或取不到輸出管道時一律 reject**：改前，系統資源用盡等情形可能成為未捕捉之例外或原生錯誤訊息；改後為 `<工具> 執行錯誤: …`、`npm install 無法啟動(<錯誤碼>)`。ex-sbom 者仍只作廢截圖。
 - **ex-sbom 工作子夾之清除**：同一 node 程序先前刪不掉而留下者，改前要等該程序結束後才會被清除；改後於下次掃描同一 `fdOut` 時即清除，正在使用者不動。
 - 深層匯入者：`src/updatelist.mjs` 之 `computeUpdateList` 第 5 參數、`src/install.mjs` 之 `npmInstall` 第 2 參數新增選用之 `env`，`src/scan.mjs` 之 `runSyft`、`runGrype`、`runOsv`、`runScan` 新增選用之末參數 `env`，未給時用 `process.env`。

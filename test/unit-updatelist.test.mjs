@@ -14,7 +14,8 @@ describe('computeUpdateList: npm ls', function() {
     let calls = []
     let spawnBak = null
     let children = []
-    //respond(套件名) → npm ls 之結果({ status, stdout, stderr, error? }); 回傳 HANG 者為永不結束
+    //respond(套件名) → npm ls 之結果({ status, stdout, stderr, error? }); 回傳 HANG 者為永不結束。
+    //一次取回整棵樹之 npm ls --all --json 以套件名 '--all' 呼叫 respond
     let respond = null
     let HANG = Symbol('hang')
 
@@ -172,6 +173,75 @@ describe('computeUpdateList: npm ls', function() {
         assert.strict.ok(mdOf(r).includes(noNeed))
     })
 
+    //規格: R-UPDATELIST-02(2027-01-02)可查詢之風險套件二個以上時先以 npm ls --all 一次取回整棵樹、於記憶體追路徑;
+    //取不到或樹中查無者才逐套件查詢, 故結果與原因同逐套件者
+    describe('一次取回整棵樹(npm ls --all)', function() {
+
+        let cmds = () => calls.map((v) => v.cmd)
+        let both = () => [m('semver', '7.0.0', 'GHSA-x', '7.5.2'), m('lodash', '4.0.0', 'GHSA-y')]
+        let bothDeps = { 'semver': { version: '7.0.0' }, 'w-mid': { version: '1.0.0', dependencies: { lodash: { version: '4.0.0' } } } }
+        let chains = [{ leaf: 'semver@7.0.0', chainStr: '主系統' }, { leaf: 'lodash@4.0.0', chainStr: 'w-mid → 主系統' }]
+        let fallbackLog = '[update-list] 一次取回相依樹未成，改逐套件查詢'
+
+        it('樹中查得者只起一次 npm ls, 於掃描目標經 shell、隱藏視窗、帶呼叫端之環境變數', async function() {
+            respond = () => tree(bothDeps)
+            let logs = []
+            let env = { W_PROBE: '1' }
+            let r = await run(scanOf(both()), logs, { env })
+            assert.strict.deepStrictEqual(cmds(), ['npm ls --all --json'])
+            let o = calls[0].opt
+            assert.strict.deepStrictEqual([o.cwd, o.shell, o.windowsHide, o.env], [target, true, true, env])
+            assert.strict.deepStrictEqual(r.cascades, chains)
+            assert.strict.deepStrictEqual(r.untraced, [])
+            assert.strict.deepStrictEqual(logs, [])
+        })
+
+        it('樹中查無者逐套件查詢, 原因取自該查詢而非整棵樹', async function() {
+            let withError = (deps) => ({ status: 1, stdout: JSON.stringify({ name: 'prj', error: { code: 'ELSPROBLEMS' }, dependencies: deps }), stderr: '' })
+            //整棵樹無錯誤物件、該套件之查詢帶錯誤物件
+            respond = (name) => (name === '--all' ? tree({ semver: { version: '7.0.0' } }) : withError({}))
+            let r = await run(scanOf(both()))
+            assert.strict.deepStrictEqual(cmds(), ['npm ls --all --json', 'npm ls lodash --json'])
+            assert.strict.deepStrictEqual(brief(r), [`lodash@4.0.0 ${R.error}`])
+            //整棵樹帶錯誤物件(他處之相依問題)、該套件之查詢無
+            calls = []
+            respond = (name) => (name === '--all' ? withError({ semver: { version: '7.0.0' } }) : tree({}))
+            r = await run(scanOf(both()))
+            assert.strict.deepStrictEqual(brief(r), [`lodash@4.0.0 ${R.noPath}`])
+            assert.strict.deepStrictEqual(r.cascades, [{ leaf: 'semver@7.0.0', chainStr: '主系統' }])
+        })
+
+        it('整棵樹取不到(輸出不是 JSON、JSON 之 null、無法啟動)即逐套件查詢, 不列為追不出, 日誌記一行', async function() {
+            for (let [label, bad] of [['text', { status: 1, stdout: 'not json', stderr: '' }], ['null', { status: 0, stdout: 'null', stderr: '' }], ['spawn', { error: new Error('spawn boom') }]]) {
+                calls = []
+                respond = (name) => (name === '--all' ? bad : tree(bothDeps))
+                let logs = []
+                let r = await run(scanOf(both()), logs)
+                assert.strict.deepStrictEqual(cmds(), ['npm ls --all --json', 'npm ls semver --json', 'npm ls lodash --json'], label)
+                assert.strict.deepStrictEqual(r.cascades, chains, label)
+                assert.strict.deepStrictEqual(logs, [fallbackLog], label)
+            }
+        })
+
+        it('只有一個可查詢之套件時不取整棵樹; 套件名不可查詢者即使樹中有亦列為追不出', async function() {
+            let r = await run(scanOf([m('semver', '7.0.0', 'GHSA-x', '7.5.2'), m('a b', '1.0', 'CVE-1')]))
+            assert.strict.deepStrictEqual(cmds(), ['npm ls semver --json'])
+            assert.strict.deepStrictEqual(brief(r), [`a b@1.0 ${R.name}`])
+            calls = []
+            respond = () => tree({ ...bothDeps, 'a b': { version: '1.0' } })
+            r = await run(scanOf([...both(), m('a b', '1.0', 'CVE-1')]))
+            assert.strict.deepStrictEqual(cmds(), ['npm ls --all --json'])
+            assert.strict.deepStrictEqual(brief(r), [`a b@1.0 ${R.name}`])
+        })
+
+        it('整棵樹之輸出上限同逐套件查詢(70 MiB 不視為超量)', async function() {
+            respond = () => ({ status: 0, stdout: tree(bothDeps).stdout + ' '.repeat(70 * 1024 * 1024), stderr: '' })
+            let r = await run(scanOf(both()))
+            assert.strict.deepStrictEqual(cmds(), ['npm ls --all --json'])
+            assert.strict.deepStrictEqual(r.cascades, chains)
+        })
+    })
+
     //待更新清單取自 osv 之 markdown 表格; markdown 少列(格式改版等)而 osv.json 有者不得因此漏列(報告之綜合清單取自 osv.json)
     describe('osv.json 有而 markdown 表格未列者', function() {
         let row = '| https://osv.dev/GHSA-md | 5.3 | npm | semver | 7.0.0 | 7.5.2 | test/package-lock.json |'
@@ -208,16 +278,18 @@ describe('computeUpdateList: npm ls', function() {
     describe('單次時限(timeoutMs; WScanDep 取自 W_NPM_LS_TIMEOUT)', function() {
 
         it('npm ls 逾時: 列於無法追出之清單(固定原因,含調整變數名), 不重試, 該子行程被結束, 其餘套件照常', async function() {
-            respond = (name) => (name === 'lodash' ? HANG : semverTree())
+            respond = (name) => (name === 'lodash' || name === '--all' ? HANG : semverTree())
             let logs = []
             let r = await run(scanOf([m('lodash', '4.0.0', 'GHSA-y'), m('semver', '7.0.0', 'GHSA-x', '7.5.2')]), logs, { timeoutMs: 100 })
             //逾時者列為追不出; 其後之 semver 照常追得出
             assert.strict.deepStrictEqual(brief(r), [`lodash@4.0.0 ${R.timeout}`])
             assert.strict.deepStrictEqual(r.cascades, [{ leaf: 'semver@7.0.0', chainStr: '主系統' }])
-            //逾時不重試: lodash 只起一次 npm ls, semver 一次
-            assert.strict.deepStrictEqual(calls.map((v) => v.cmd), ['npm ls lodash --json', 'npm ls semver --json'])
+            //逾時不重試: 整棵樹之查詢逾時後逐套件查詢, lodash 與 semver 各只起一次
+            assert.strict.deepStrictEqual(calls.map((v) => v.cmd), ['npm ls --all --json', 'npm ls lodash --json', 'npm ls semver --json'])
             //逾時之子行程已被結束(殺樹之後援 child.kill(); 假子行程之 pid 為 0 屬無效 PID, wsemi 不殺任何行程)
-            assert.strict.equal(children[0].kills, 1)
+            assert.strict.deepStrictEqual([children[0].kills, children[1].kills], [1, 1])
+            assert.strict.ok(logs.includes('[update-list] npm ls --all 逾時(超過 0.1 秒未完成),結束 npm ls --all 子行程樹(PID 0)未確認成功(taskkill 離開碼 null);可設環境變數 W_NPM_LS_TIMEOUT(秒)調整時限'), logs.join('\n'))
+            assert.strict.ok(logs.includes('[update-list] 一次取回相依樹未成，改逐套件查詢'), logs.join('\n'))
             //日誌之說明取自 runTool 之訊息(2026-12-15 mutcheck 後改: 原另寫一份,於殺樹未確認時仍稱「已結束」); 假子行程之 PID 為 0, 殺樹未確認, 故如實寫「未確認成功」
             assert.strict.ok(logs.includes('[update-list] npm ls lodash 逾時(超過 0.1 秒未完成),結束 npm ls lodash 子行程樹(PID 0)未確認成功(taskkill 離開碼 null);可設環境變數 W_NPM_LS_TIMEOUT(秒)調整時限'), logs.join('\n'))
             let md = mdOf(r)

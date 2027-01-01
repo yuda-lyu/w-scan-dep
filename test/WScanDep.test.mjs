@@ -45,7 +45,7 @@ describe('WScanDep', function() {
         assert.strict.ok(fs.existsSync(`${fdOut}/pics`))
 
         //截圖欄位(Gitea #24):ex-sbom 之失敗不再使 WScanDep reject,故須斷言截圖成功;含成敗、原因與上傳前剔除之循環關係
-        assert.strict.deepEqual(Object.keys(j.exsbom), ['ok', 'error', 'overview', 'components', 'levelSummary', 'removedRelationships'])
+        assert.strict.deepEqual(Object.keys(j.exsbom), ['ok', 'error', 'overview', 'components', 'levelSummary', 'removedRelationships', 'incomplete'])
         assert.strict.strictEqual(j.exsbom.ok, true, j.exsbom.error)
         assert.strict.strictEqual(j.exsbom.error, null)
         assert.strict.ok(fs.existsSync(path.join(fdOut, j.exsbom.overview)), j.exsbom.overview)

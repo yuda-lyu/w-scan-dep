@@ -28,7 +28,8 @@
 
 1. `captureExSbom` 之呼叫點只有一處(`src/WScanDep.mjs:236`),包在 try 內;任何 reject 皆只作廢截圖:`result.json` 之 `exsbom.ok=false`、`exsbom.error=<訊息>`、`overview=null`、`components=[]`、`levelSummary=[]`,刪除 `fdOut/pics`(上次與本次殘缺之截圖皆不留),`result.md` 寫「ex-sbom 截圖失敗,本次無截圖」;syft/grype/osv-scanner 之結果、`result.md`、`待更新套件.md` 照常寫出,`WScanDep` 仍 resolve `'ok'`.
 2. 「就緒後子程序結束即中止」與「回傳前重驗埠之監聽者」兩道防護不得移除(該埠可能已被他掃描接手);只是其後果由「整份作廢」改為「只作廢截圖」.
-3. `result.json` 之 `exsbom` 鍵固定為 `ok, error, overview, components, levelSummary, removedRelationships`(成功與失敗同形);頂層鍵不變.
+3. `result.json` 之 `exsbom` 鍵固定為 `ok, error, overview, components, levelSummary, removedRelationships, incomplete`(成功與失敗同形);頂層鍵不變.
+6. **爬取不完整須標明(2027-01-02)**:清單自網頁逐一取得,展開迴圈結束後仍有「顯示所有」按鈕(點擊無效或超過 50 次)或漏洞卡片讀不到套件名(未截圖)者,`captureExSbom` 回傳 `incomplete: [{ reason: 'expand-failed'|'unnamed-card', count }]`(完整為 `[]`);不作廢已取得之截圖;`result.json` 之 `exsbom.incomplete`(截圖失敗為 `null`)、`result.md` 之 ex-sbom 段與 `待更新套件.md` 註明可能不全.測試:`test/api-wsdShots.test.mjs`、`test/unit-report.test.mjs`〈incomplete ex-sbom listing〉.
 4. ex-sbom 子程序結束之原因一律取自其 log 之本次嘗試區段(`exitReasonFromLog`,`src/exsbom.mjs:166`):最後一個行首之 `fatal error:`/`panic:` 行(含其前至多 2 行 `runtime:` 說明)及其後 20 行;無則末 3 個非空行;每行 300 字、總長 1500 字上限.訊息另附離開碼或訊號.頁面操作先失敗時,先等子程序結束事件至多 2 秒再判斷(避免服務消失之頁面錯誤蓋過結束原因).`result.md` 附原因首行與摘錄前 6 行;`待更新套件.md` 註明 ex-sbom 判定之套件未納入.
 5. 擇「錯誤訊息附摘錄」而不保留工作子夾:子夾於下次掃描被 `cleanStaleWork` 清除不可靠;原因隨 `exsbom.error` 流到呼叫端;維持「正常結束時 `exsbom-work` 不存在」.
 
@@ -91,7 +92,7 @@
 3. PID 為數字(`Set<number>`);身分確認成立條件為集合**恰為** `{本次子程序之 PID}`。
 4. `opt` 僅供測試注入 `{ exec, platform, timeout }`(`exec` 為 spawnSync 形 `(prog, args, { src, timeout, maxBuffer }) => { status, stdout, error }`,以 `src`〔`netstat`、`powershell`、`lsof`〕分派固定輸出;範例 `test/tools/portExecKit.mjs`);`ownsPortRetry` 另收 `{ tries, retryMs }`(預設 3、1000)。
 5. 同步呼叫(wsemi 之同步版,阻塞事件迴圈);本 OS 上新起之監聽與無人之埠每次約 0.8～1 秒(`Get-NetTCPConnection` 之 PowerShell 5.1 冷啟動)。ex-sbom 為獨立行程,不受阻塞影響;每次擷取之呼叫數為就緒時 1 輪(就緒輪詢中每輪標題探測成功後各 1 輪)＋回傳前重驗 1 輪;**結束後之釋放確認不再起 PowerShell**(2026-12-02 起改 `listeningPorts()` 之 netstat,只影響 log 訊息,見規則 8)。**每個子指令(netstat、powershell)之逾時預設 20 秒**(`QUERY_TIMEOUT_MS`;wsemi 預設 10 秒,2026-11-30 全庫連動之跟跑中 PowerShell 逾時),每輪最壞約 2×20 秒、3 輪最壞約 2 分鐘(皆同步阻塞)。
-6. **選埠用之全表快照 `listeningPorts()`／`parseNetstat` 仍為 netstat**:wsemi 只提供單一埠之查詢、無全表,逐埠查詢每次約 1 秒、不適用於掃描整個埠區間(18080～18180)。其漏列只會使選埠多選到實際被占用之埠,而 ex-sbom 於被占用之埠 bind 失敗即結束(「子程序於就緒前結束」)或身分確認不符,皆換埠重試(`MAX_ATTEMPTS` 5 次、`tried` 不重試同埠)。`parseNetstat` 只以外部位址 `0.0.0.0:0`／`[::]:0` 判定監聽,**不看狀態欄**(2026-10-30 移除 `LISTENING` 之或條件:對外連線反列 LISTENING 不再被當成監聽;方向安全——只會少迴避不存在之占用)。**系統指令之單次時限**(2026-12-15 sd1221,R-EXTOOL-TIMEOUT-01):`listeningPorts()`(netstat)、`excludedPorts()`(netsh,ipv4 與 ipv6 各一次)、`processNames()`(tasklist)之 `spawnSync` 皆帶 `timeout: SYS_TOOL_MS`(30 秒;原無時限,指令不返回即永遠阻塞事件迴圈);逾時之處置各依站點:netstat 拋 `netstat 執行失敗:…`(fail-closed,查不到不可當成沒人占用)、netsh 略過該族、tasklist 回空表(只影響「被誰占用」之提示;逾時、離開碼非 0、帶 `error` 皆然,逾時前寫出之部分輸出不採用,2026-12-16 sd1221b)。
+6. **選埠用之全表快照 `listeningPorts()`／`parseNetstat` 仍為 netstat**:wsemi 只提供單一埠之查詢、無全表,逐埠查詢每次約 1 秒、不適用於掃描整個埠區間(18080～18180)。其漏列只會使選埠多選到實際被占用之埠,而 ex-sbom 於被占用之埠 bind 失敗即結束(「子程序於就緒前結束」)或身分確認不符,皆換埠重試(`MAX_ATTEMPTS` 5 次、`tried` 不重試同埠)。`parseNetstat` 只以外部位址 `0.0.0.0:0`／`[::]:0` 判定監聽,**不看狀態欄**(2026-10-30 移除 `LISTENING` 之或條件:對外連線反列 LISTENING 不再被當成監聽;方向安全——只會少迴避不存在之占用)。**系統指令之單次時限**(2026-12-15 sd1221,R-EXTOOL-TIMEOUT-01):`listeningPorts()`(netstat)、`excludedPorts()`(netsh,ipv4 與 ipv6 各一次)、`processNames()`(行程清單查詢,2027-01-02 起經 wsemi `execProcessList`,原 tasklist)皆帶 `timeout: SYS_TOOL_MS`(30 秒;原無時限,指令不返回即永遠阻塞事件迴圈);逾時之處置各依站點:netstat 拋 `netstat 執行失敗:…`(fail-closed,查不到不可當成沒人占用)、netsh 略過該族、行程清單回空表(只影響「被誰占用」之提示;逾時、離開碼非 0、帶 `error`、輸出不完整皆然,部分輸出不採用)。
 7. **為何身分確認仍須 PowerShell、不以 netstat 為主**(2026-12-02 sd777,維持規則 1):本 OS 之 TCP 表錯誤使 netstat 逐 socket 持續漏列新起之監聽;netstat 只列出本次子程序,不能排除同埠並存之他服務(只綁 127.0.0.1 者,連線優先連到它)也被列出。故 netstat 之結果只是部分,須與 PowerShell(作業系統 API)取聯集。**得不到結果之情形**:netstat/PowerShell 無法執行、逾時、離開碼非 0、輸出無法解析、埠號不合法;**處置**:fail-closed(不回傳 ok、不以空集合或部分結果代替)——暫時性者經規則 2 之重試,用盡即拋錯。
 8. **失敗路徑收尾**(2026-12-02 sd777):起了 ex-sbom 子程序之後任一步拋錯,必結束本次子程序及其子孫:`launchOnce` 之 catch 與 `captureExSbom` 之 `finally` 皆經 `stopChild`;`stopChild` 先以 wsemi `execProcessKillPid(child.pid, { useSync: true, timeout: 15000 })`(Windows 為 `System32` 絕對路徑之 `taskkill /F /T /PID`,隱藏視窗;2026-12-15 sd1221 起,原自寫 `spawnSync(taskkill)`)樹狀結束(本次子程序之 handle 仍開著,PID 不會被重用),其結果不採信(不論成敗,其後一律以 `waitExit` 觀察是否真的結束),仍未結束才 `child.kill()`;`child.kill()` 只終止該行程,其再起之子孫(如 `detached` 者)不被波及。`finally` 之釋放確認改 `listeningPorts()`(netstat,不起 PowerShell;子程序已結束時其 socket 由作業系統關閉,netstat 漏列只使訊息偏樂觀),未結束者一律寫「可能未完全關閉」。
 
@@ -116,7 +117,7 @@
 | 有界重試與預設逾時(規則 2、5;sd777) | `test/unit-exsbom.test.mjs`〈ownsPortRetry〉與「傳給子指令之逾時預設 20000 毫秒」 | 第 1 次逾時第 2 次成功、第 1 次成功不重試、他服務在監聽不重試、netstat 查到恰為本次而 PowerShell 一律逾時 → 重試 3 輪後拋錯(不回傳 ok)、`tries` 可調、輪間等待(`node:test` 之 `mock.timers` 假時鐘:差 1 毫秒未到期不進下一輪);替身 `seqExec`(`test/tools/portExecKit.mjs`) |
 | 暫時性逾時不作廢、持續逾時 fail-closed 且已收尾(規則 2、7、8;sd777) | `test/WScanDep.test.mjs`〈captureExSbom〉2 案、`test/api-exsbomPort.test.mjs` 之「就緒時之身分確認遇 PowerShell 暫時逾時」 | 以 `test/tools/psFault.mjs` 於真實 `child_process.spawnSync` 接縫、依 PowerShell 腳本內之埠鍵注入 ETIMEDOUT(不靠負載):前 2 次逾時 → 重試後完成且結果正確;一律逾時 → 重試 3 次後 fail-closed 拋錯,allSettled 一返回即無殘留 ex-sbom PID、同時執行之另一個照常完成;釋放確認不再起 PowerShell(該埠被注入之查詢次數恰 3) |
 | 明細取代 settle 事件、`useBoth`／`returnDetail` 不被覆蓋、`ownsPortRetry` 改 `pmRetry`(規則 1、2、4;sd1221) | `test/unit-exsbom.test.mjs`〈portListeners 與 ownsPort〉〈ownsPortRetry〉 | 失敗訊息取自明細 `msg`、埠號不合法(明細 `null`)仍拋錯含原因、呼叫端 `opt` 帶 `useBoth: false`／`returnDetail: false` 仍取聯集與明細、`tries` 2／5 之輪數與訊息「共查詢 N 次皆失敗」、無效 `tries`(0、負數、小數、非數字、`null`、`NaN`)改用 3 輪且不拋 `TypeError`、同步拋錯之 `exec` 視為該輪失敗 |
-| 系統指令單次時限(規則 6;sd1221) | `test/unit-sysToolTimeout.test.mjs` | 攔截 `cp.spawnSync` 回 `ETIMEDOUT`:netstat 拋錯且帶 `timeout: 30000`、netsh 回空且 ipv4/ipv6 各一次各帶 `timeout: 30000`、tasklist 帶 `timeout: 30000` 且經 `startExSbom` 之「無可用之埠」訊息只列 PID;sd1221b:逾時帶部分輸出、離開碼 1 帶輸出、`error`(`ENOBUFS`)帶輸出三案皆只列 PID,正對照(成功)列出映像名稱與 ex-sbom 提示 |
+| 系統指令單次時限(規則 6;sd1221) | `test/unit-sysToolTimeout.test.mjs` | 攔截 `cp.spawnSync` 回 `ETIMEDOUT`:netstat 拋錯且帶 `timeout: 30000`、netsh 回空且 ipv4/ipv6 各一次各帶 `timeout: 30000`、行程清單查詢(powershell)帶 `timeout: 30000` 且經 `startExSbom` 之「無可用之埠」訊息只列 PID;逾時帶完整輸出、離開碼 1 帶輸出、`error`(`ENOBUFS`)帶輸出、輸出缺結束列四案皆只列 PID,正對照(成功)列出映像名稱與 ex-sbom 提示 |
 | 樹狀收尾(規則 8;sd777) | `test/api-exsbomPort.test.mjs`「就緒後拋錯 → 本次子程序及其再起之孫行程皆已結束」 | `test/tools/fakeExSbom.mjs` 以 `FAKE_EXSBOM_GRANDCHILD` 另起 `detached` 孫行程(非 detached 者會隨 node 父行程之 job object 一併結束,測不出差異) |
 
 ### 已知缺口
@@ -168,3 +169,27 @@
 
 - 本套件之測試中,`WScanDep.test.mjs` 之 `captureExSbom` 組走到瀏覽器步驟之案(約 8 案,其中兩個同時執行案各啟動一次)每次 `captureExSbom` 即啟動一次 headless shell;`captureExSbom` 內部自行啟動、無注入瀏覽器之接縫,同檔共用瀏覽器須改 API(屬 headless shell,不觸發錯誤密碼計數,設計 §5.2 列為效能選做),本輪未改.
 - 守門對 headless shell 無可驗證之 `chrome://version`(headless shell 無此頁);生效以 `w-playwright` 之 `api-pwDrift`(命令列)與接線測試(選項)為證,錯誤密碼次數增量 0 為旁證.
+
+## R-EXSBOM-CLOSE-01 截圖用瀏覽器之關閉限時
+
+來源:2027-01-02.`browser.close()` 於瀏覽器卡住時不返回,整次掃描隨之停住;而截圖與三個結果檔當時都已可寫出.
+
+### 規則
+
+1. `src/exsbom.mjs` 關閉瀏覽器只經 `closeChrome`(其內為 `wpw.closeBrowser(browser, { pid })`),不直接呼叫 `browser.close()`.
+2. `pid` 於啟動後隨即以 `wpw.getBrowserPid(browser)` 取得:卡住之後即取不到,而 `closeBrowser` 只結束由同一個瀏覽器物件取得之行程.
+3. 關閉之結果不是 `closed` 者記一列警告日誌,不拋錯、不作廢已取得之截圖.
+4. 啟動期間已中止者(呼叫端之 `finally` 先跑完),啟動完成後自行關閉.
+
+### 盤點指令與站點全集
+
+| 盤點指令(可重跑) | 預期 | 判準 |
+| --- | --- | --- |
+| Grep `browser\.close\(` 於 `src/` | 0 命中 | 已套 |
+| Grep `closeChrome\(\)` 於 `src/exsbom.mjs` | 2 處(啟動期間已中止、`finally`) | 已套 |
+
+### 對應測試
+
+| 項目 | 測試檔 | 說明 |
+| --- | --- | --- |
+| 規則 1、3 | `test/api-wsdShots.test.mjs`「…when the browser does not close (R-EXSBOM-CLOSE-01)」 | 替身瀏覽器之 `close()` 不返回且取不到識別碼:掃描仍於時限後完成、截圖與結果檔俱在(改前逾時) |

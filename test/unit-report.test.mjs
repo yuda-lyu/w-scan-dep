@@ -1,4 +1,5 @@
 import assert from 'assert'
+import MarkdownIt from 'markdown-it'
 import { buildReport } from '../src/report.mjs'
 import { buildUpdateListMd } from '../src/updatelist.mjs'
 
@@ -36,7 +37,7 @@ describe('buildReport (ex-sbom screenshot failure)', function() {
 
     it('截圖失敗: 註明「ex-sbom 截圖失敗，本次無截圖」與原因首行, 不引用截圖', function() {
         let md = build({ ok: false, error: head, overviewShot: null, componentShots: [], summary: [], removedRelationships: null })
-        assert.strict.ok(md.includes('ex-sbom 截圖失敗，本次無截圖（ex-sbom(PID 1)於截圖期間意外結束(離開碼 2),本次截圖作廢）。'), md)
+        assert.strict.ok(md.includes('ex-sbom 截圖失敗，本次無截圖（`ex-sbom(PID 1)於截圖期間意外結束(離開碼 2),本次截圖作廢`）。'), md)
         assert.strict.ok(!md.includes('](./pics/'), md)
     })
 
@@ -50,7 +51,7 @@ describe('buildReport (ex-sbom screenshot failure)', function() {
 
     it('原因只有一行時不附摘錄區塊', function() {
         let md = build({ ok: false, error: '埠 18080 啟動失敗', overviewShot: null, componentShots: [], summary: [], removedRelationships: null })
-        assert.strict.ok(md.includes('ex-sbom 截圖失敗，本次無截圖（埠 18080 啟動失敗）。'), md)
+        assert.strict.ok(md.includes('ex-sbom 截圖失敗，本次無截圖（`埠 18080 啟動失敗`）。'), md)
         assert.strict.ok(!md.includes('ex-sbom 結束前之輸出（摘錄）') && !md.includes('```'), md)
     })
 
@@ -60,6 +61,81 @@ describe('buildReport (ex-sbom screenshot failure)', function() {
         assert.strict.ok(ok.includes('剔除 1 筆構成循環之關係') && ok.includes('string.prototype.trim@1.2.11 DEPENDENCY_OF es-abstract@1.24.2'), ok)
         let ng = build({ ok: false, error: head, overviewShot: null, componentShots: [], summary: [], removedRelationships })
         assert.strict.ok(!ng.includes('剔除 1 筆構成循環之關係'), ng)
+    })
+
+})
+
+
+//R-REPORT-CODE-01: ex-sbom 失敗原因與結束前輸出為外部文字, 以行內程式碼與程式碼區塊呈現, 其內容(反引號、直線、換行、似標題之文字)不改變報告之結構
+//以 markdown-it(CommonMark)解讀, 不取自被測物所用之函數
+describe('ex-sbom failure text does not change the structure of result.md', function() {
+
+    let scan = { osv: { packages: [{ name: 'pkg-a', version: '1.0.0', vulns: [{ id: 'GHSA-x' }] }], mdText: '' }, grype: { matches: [] } }
+    let packageNotes = { 'pkg-a': { heading: '### 後續章節', body: '說明內文' } }
+    let read = (error) => {
+        let md = buildReport({ target: 'prj/package.json', toolVersions: {}, scan, exsbom: { ok: false, error, overviewShot: null, componentShots: [], summary: [], removedRelationships: null }, date: '2027-01-02', packageNotes })
+        let tokens = new MarkdownIt().parse(md, {})
+        let headings = tokens.map((t, i) => (t.type === 'heading_open' ? `${t.tag} ${tokens[i + 1].content}` : null)).filter(Boolean)
+        let fences = tokens.filter((t) => t.type === 'fence').map((t) => t.content)
+        let cause = tokens.find((t) => t.type === 'inline' && t.content.startsWith('ex-sbom 截圖失敗，本次無截圖'))
+        return { md, headings, fences, codes: cause.children.filter((c) => c.type === 'code_inline').map((c) => c.content) }
+    }
+    let head = 'ex-sbom(PID 1)於截圖期間意外結束,本次截圖作廢;ex-sbom.log 摘錄:'
+    let reference = () => read(`${head}\nfatal error: x`).headings
+
+    let cases = [
+        ['反引號(三個以上)', ['fatal error: x', '```', '````js', 'goroutine 1']],
+        ['直線(似表格)', ['fatal error: x', '| a | b |', '| --- | --- |']],
+        ['換行(多行, 含空行)', ['fatal error: x', '', 'goroutine 1', '', 'main()']],
+        ['似標題之文字', ['# fatal', '## 二、掃描結果', '---', '===']],
+    ]
+    for (let [name, excerpt] of cases) {
+        it(`摘錄含${name}: 逐字在一個程式碼區塊內, 其後之章節仍為標題`, function() {
+            let r = read([head, ...excerpt].join('\n'))
+            assert.strict.deepStrictEqual(r.fences, [`${excerpt.slice(0, 6).join('\n')}\n`], r.md)
+            assert.strict.deepStrictEqual(r.headings, reference(), r.md)
+            assert.strict.ok(r.headings.includes('h3 後續章節'), r.md)
+        })
+    }
+
+    it('原因首行含反引號、直線與似標題之文字: 整段在行內程式碼內, 逐字', function() {
+        for (let cause of ['埠 18080 啟動失敗 `x` | y', '```開頭與結尾```', '# 似標題 ## ', 'a``b`c']) {
+            let r = read(cause)
+            assert.strict.deepStrictEqual(r.codes, [cause], r.md)
+            assert.strict.deepStrictEqual([r.fences, r.headings], [[], reference()], r.md)
+        }
+    })
+
+})
+
+
+//R-EXSBOM-FAIL-01: ex-sbom 網頁爬取不完整者(exsbom.incomplete), 兩份 markdown 註明清單可能不全; 完整者不註明
+describe('incomplete ex-sbom listing noted in the two markdown files', function() {
+
+    let scan = { osv: { packages: [], mdText: '' }, grype: { matches: [] } }
+    let ok = (incomplete) => ({ ok: true, error: null, overviewShot: null, componentShots: [{ name: 'a', version: '1.0.0', ids: [], shot: 'C:/x/pics/a.png' }], summary: [], removedRelationships: [], incomplete })
+    let build = (exsbom) => buildReport({ target: 'prj/package.json', toolVersions: {}, scan, exsbom, date: '2027-01-02', picsPrefix: './pics/' })
+    let list = (exsbomIncomplete) => buildUpdateListMd({ target: 'prj/package.json', date: '2027-01-02', updateList: { byOrigin: new Map(), cascades: [], untraced: [] }, exsbomIncomplete })
+
+    it('result.md: 寫明原因與筆數, 位於 ex-sbom 段之截圖之前; 清單與其餘內容同完整者', function() {
+        let md = build(ok([{ reason: 'expand-failed', count: 2 }, { reason: 'unnamed-card', count: 1 }]))
+        let note = '註：本次 ex-sbom 網頁爬取不完整（2 個「顯示所有」未能展開、1 張漏洞卡片讀不到套件名），下列 ex-sbom 之截圖與漏洞套件清單可能不全。'
+        assert.strict.ok(md.includes(note), md)
+        assert.strict.ok(md.indexOf('使用 ex-sbom 通過網頁呈現：') < md.indexOf(note) && md.indexOf(note) < md.indexOf('![a (1.0.0)]'), md)
+        assert.strict.equal(md.replace(`${note}\n\n`, ''), build(ok([])))
+        assert.strict.equal(build(ok(undefined)), build(ok([])))
+    })
+
+    it('待更新套件.md: 不完整者多一行註記, 完整者不變', function() {
+        let note = '> 註：本次 ex-sbom 網頁爬取不完整，ex-sbom 判定之漏洞套件可能有漏列（詳見掃描報告）。'
+        assert.strict.ok(list(true).includes(note))
+        assert.strict.equal(list(true).replace(`${note}\n\n`, ''), list(false))
+        assert.strict.equal(list(undefined), list(false))
+    })
+
+    it('待更新套件.md: 兩個旗標皆未給時, 不註明截圖失敗, 亦不註明爬取不完整', function() {
+        let md = buildUpdateListMd({ target: 'prj/package.json', date: '2027-01-02', updateList: { byOrigin: new Map(), cascades: [], untraced: [] } })
+        assert.strict.ok(!md.includes('截圖失敗') && !md.includes('爬取不完整'), md)
     })
 
 })

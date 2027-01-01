@@ -1,11 +1,15 @@
 import fs from 'fs'
+import fsp from 'node:fs/promises'
 import path from 'path'
 import assert from 'assert/strict'
+import { syncBuiltinESMExports } from 'node:module'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { withEnv, listFiles, serve } from './tools/fakeBins.mjs'
 import { openWsd, envOf, mkPrj, gate } from './tools/wsdHarness.mjs'
 
 
-//規格: 規則帳本 R-RERUN-01(重跑時上次結果之清除與三個結果檔之寫出次序)、R-ENTRY-SYNC-01(路徑與環境於呼叫當下即定)、R-OUT-QUEUE-01(同一輸出資料夾依序)、
+//規格: 規則帳本 R-RERUN-01(重跑時上次結果之清除與三個結果檔之寫出次序)、R-ENTRY-SYNC-01(路徑與環境於呼叫當下即定)、R-OUT-QUEUE-01(同一輸出資料夾依序;
+//輸入檢測先於排隊)、R-PKGJSON-SAME-01(隔離安裝之 package.json 不可為來源)、
 //R-BIN-ENSURE-01 規則6(快取位置之檢查先於取得)、R-PKGJSON-NAME-01(package.json 之檔名)、R-READONLY-01(唯讀之來源檔與舊檔)
 //整個流程以替身執行(tools/wsdHarness.mjs), 不連網、不起任何外部程式
 describe(`WScanDep rerun, output order, path resolution and queueing (all external programs replaced)`, function() {
@@ -88,10 +92,30 @@ describe(`WScanDep rerun, output order, path resolution and queueing (all extern
             assertMineKept(c.out)
         })
 
+        it(`should pass the time limits read at call time on to the scan`, async function() {
+            let c = fresh('limits')
+            assert.equal(await run(c.fpIn, c.out, { W_NPM_CONFIG_TIMEOUT: '45', W_NPM_INSTALL_TIMEOUT: '123', W_NPM_LS_TIMEOUT: '7' }), null)
+            let at = (name) => h.logs.find((m) => m.includes(`環境變數 ${name} 可調`))
+            assert.match(at('W_NPM_CONFIG_TIMEOUT'), /時限 45 秒/)
+            assert.match(at('W_NPM_INSTALL_TIMEOUT'), /時限 123 秒/)
+            assert.match(at('W_NPM_LS_TIMEOUT'), /時限 7 秒/)
+        })
+
         it(`should leave no result when a scanning tool fails after a successful scan`, async function() {
             let c = fresh('tool')
             assert.equal(await run(c.fpIn, c.out), null)
             assert.deepEqual(present(c.out), OUTS)
+            //截圖失敗(替身拒絕啟動 ex-sbom)者: exsbom 之鍵齊全, 清單為空、incomplete 為 null
+            let ex = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8')).exsbom
+            assert.deepEqual(Object.keys(ex), ['ok', 'error', 'overview', 'components', 'levelSummary', 'removedRelationships', 'incomplete'])
+            assert.deepEqual([ex.ok, typeof ex.error, ex.overview, ex.components, ex.levelSummary, ex.incomplete], [false, 'string', null, [], [], null])
+            //兩份 markdown 帶掃描目標與日期; 待更新清單註明截圖失敗而不註明爬取不完整
+            let date = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8')).date
+            let md = fs.readFileSync(path.join(c.out, 'result.md'), 'utf8')
+            let upd = fs.readFileSync(path.join(c.out, '待更新套件.md'), 'utf8')
+            assert.ok(md.includes(c.fpIn) && upd.includes(c.fpIn), upd)
+            assert.ok(md.includes(date) && upd.includes(`- 產生日期：${date}`), upd)
+            assert.ok(upd.includes('本次 ex-sbom 截圖失敗') && !upd.includes('爬取不完整'), upd)
             h.on.tool = async (name) => {
                 if (name === 'grype') throw new Error('grype failed')
             }
@@ -200,6 +224,9 @@ describe(`WScanDep rerun, output order, path resolution and queueing (all extern
                 assert.match(err && err.message, /掃描工具不可位於輸出資料夾之 test 內/)
                 assert.equal(fs.existsSync(path.join(fdPkg, 'bin-cache')), false)
             }
+            //快取指向他處者照常掃描: 輪到執行時之檢查亦依呼叫當下之快取位置, 不改依套件之預設位置
+            let ok = await withEnv({ ...envOf(h, path.join(c.fd, 'elsewhere')) }, () => wsd(c.fpIn, c.out).then(() => null, (e) => e))
+            assert.equal(ok, null, ok && ok.stack)
         })
 
         it(`should accept a cache at any other place inside fdOut`, async function() {
@@ -356,6 +383,208 @@ describe(`WScanDep rerun, output order, path resolution and queueing (all extern
             assert.match((await p1).message, /npm install 失敗/)
             assert.equal(await p2, null)
             assert.deepEqual(present(c.out), OUTS)
+        })
+
+        //holdFirst, 使第一次npm install停在閘門
+        let holdFirst = () => {
+            let g = gate()
+            let first = true
+            h.on.install = async () => {
+                if (first) {
+                    first = false
+                    g.arrive()
+                    await g.wait
+                }
+            }
+            return g
+        }
+        //within, 限時內有結果者回該結果, 否則回'pending'(排在進行中之掃描之後而未結束者)
+        let within = (pm, ms = 5000) => Promise.race([pm, sleep(ms).then(() => 'pending')])
+
+        it(`should refuse an invalid input right away while a scan of the same folder is running, and do nothing for it when its turn comes`, async function() {
+            let c = fresh('early')
+            let g = holdFirst()
+            let unhandled = []
+            let onUnhandled = (e) => unhandled.push(e)
+            process.on('unhandledRejection', onUnhandled)
+            try {
+                let p1 = run(c.fpIn, c.out)
+                await g.reached
+                let nCalls = h.calls.length
+                let missing = await within(run(path.join(c.fd, 'none'), c.out))
+                assert.equal(missing && missing.code, 'ENOENT')
+                let other = path.join(path.dirname(c.fpIn), 'x.json')
+                fs.writeFileSync(other, '{}')
+                let wrong = await within(run(other, c.out))
+                assert.match(String(wrong && wrong.message), /fpIn 需為 package\.json 檔或其所在資料夾/)
+                let installed = await within(run(path.join(c.out, 'test'), c.out))
+                assert.match(String(installed && installed.message), /fpIn 不可為輸出資料夾 test 內之 package\.json/)
+                let cache = await within(withEnv({ W_BIN_CACHE: path.join(c.out, 'test', 'cache') }, () => h.WScanDep(c.fpIn, c.out).then(() => null, (e) => e)))
+                assert.match(String(cache && cache.message), /掃描工具不可位於輸出資料夾之 test 內/)
+                assert.equal(h.calls.length, nCalls)
+                g.open()
+                assert.equal(await p1, null)
+                await sleep(50)
+                assert.equal(h.installs.length, 1)
+                assert.deepEqual(present(c.out), [...OUTS])
+                assert.equal(JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8')).source, c.fpIn)
+                assert.deepEqual(unhandled, [])
+            }
+            finally {
+                g.open()
+                process.off('unhandledRejection', onUnhandled)
+            }
+        })
+
+        it(`should run the queued scans in the order of the calls even when the check of an earlier one takes longer`, async function() {
+            let c = fresh('order')
+            let fpIn2 = mkPrj(path.join(c.fd, 'prj2'), 'second')
+            let g = gate()
+            let statBak = fsp.stat
+            fsp.stat = async (p, ...a) => {
+                if (String(p) === c.fpIn) await g.wait
+                return statBak(p, ...a)
+            }
+            syncBuiltinESMExports()
+            try {
+                let p1 = run(c.fpIn, c.out)
+                let p2 = run(fpIn2, c.out)
+                await sleep(500) //後者之檢測已完成, 前者仍在檢測
+                assert.deepEqual(h.installs, [])
+                g.open()
+                assert.deepEqual([await p1, await p2], [null, null])
+                assert.equal(h.installs.length, 2)
+                assert.equal(JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8')).source, fpIn2)
+            }
+            finally {
+                g.open()
+                fsp.stat = statBak
+                syncBuiltinESMExports()
+            }
+        })
+
+        it(`should check the input again when its turn comes: a source removed while waiting is refused, and the results of the scan before it stay`, async function() {
+            let c = fresh('gone')
+            let fpIn2 = mkPrj(path.join(c.fd, 'prj2'), 'second')
+            let g = holdFirst()
+            let p1 = run(c.fpIn, c.out)
+            await g.reached
+            let p2 = run(fpIn2, c.out)
+            await sleep(200) //後者呼叫當下之檢測已通過
+            fs.rmSync(fpIn2)
+            g.open()
+            assert.equal(await p1, null)
+            let err = await p2
+            assert.equal(err && err.code, 'ENOENT')
+            assert.deepEqual(present(c.out), [...OUTS])
+            assert.equal(JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8')).source, c.fpIn)
+        })
+
+        //尚未建立之輸出資料夾取不到實體位置, 識別取自所給之寫法: 詞尾之Σ與σ於NTFS為同一資料夾
+        it(`should treat two spellings of a folder that does not exist yet as one, a capital sigma at the end of a word included`, async function() {
+            let c = fresh('sigma')
+            let d = fresh('barrier')
+            let g = holdFirst()
+            let p1 = run(c.fpIn, path.join(c.fd, 'ΑΣ_x'))
+            let p2 = run(c.fpIn, path.join(c.fd, 'ασ_x'))
+            await g.reached
+            assert.equal(await run(d.fpIn, d.out), null)
+            let nStart = h.installs.length
+            g.open()
+            assert.deepEqual([await p1, await p2], [null, null])
+            assert.equal(nStart, 2)
+            assert.equal(h.installs.length, 3)
+        })
+
+    })
+
+    describe(`the package.json of the isolated install is refused as fpIn (R-PKGJSON-SAME-01)`, function() {
+
+        let SAME = /fpIn 不可為輸出資料夾 test 內之 package\.json/
+
+        //installed, 上次掃描留下之輸出資料夾: test內之隔離安裝(node_modules、鎖定檔、.npmrc)與上次之結果
+        let installed = (tag) => {
+            let c = fresh(tag)
+            seed(c.out)
+            let test = path.join(c.out, 'test')
+            fs.mkdirSync(path.join(test, 'node_modules', 'x'), { recursive: true })
+            fs.writeFileSync(path.join(test, 'node_modules', 'x', 'index.js'), 'x')
+            fs.writeFileSync(path.join(test, 'package.json'), '{"name":"kept","version":"1.0.0"}')
+            fs.writeFileSync(path.join(test, 'package-lock.json'), '{"lock":1}')
+            fs.writeFileSync(path.join(test, '.npmrc'), 'registry=https://kept.example.invalid/\n')
+            return { ...c, test }
+        }
+        let snapshot = (c) => listFiles(c.out).sort().map((fp) => [path.relative(c.out, fp), fs.readFileSync(fp, 'utf8')])
+        //refused, 拒絕且該資料夾之內容逐檔不變、未起任何外部程式
+        let refused = async (c, fpIn, out = c.out) => {
+            let before = snapshot(c)
+            let err = await run(fpIn, out)
+            assert.match(String(err && err.message), SAME, fpIn)
+            assert.deepEqual(snapshot(c), before, fpIn)
+            assert.deepEqual(h.calls, [], fpIn)
+            return err
+        }
+
+        it(`should refuse the file itself, its folder, another letter case, a path with .. and a relative path, and leave everything as it was`, async function() {
+            let c = installed('self')
+            let e = await refused(c, path.join(c.test, 'package.json'))
+            assert.ok(e.message.includes(path.join(c.test, 'package.json')), e.message)
+            await refused(c, c.test)
+            await refused(c, path.join(c.out, 'TEST', 'PACKAGE.JSON'))
+            await refused(c, `${c.test}${path.sep}..${path.sep}test${path.sep}package.json`)
+            await refused(c, path.relative(cwd0, path.join(c.test, 'package.json')))
+        })
+
+        it(`should refuse it when it is reached through a junction (of test or of fdOut) or a hard link`, async function() {
+            let c = installed('link')
+            let jTest = path.join(c.fd, 'jtest')
+            let jOut = path.join(c.fd, 'jout')
+            let hard = path.join(c.fd, 'hard')
+            fs.symlinkSync(c.test, jTest, 'junction')
+            fs.symlinkSync(c.out, jOut, 'junction')
+            fs.mkdirSync(hard)
+            fs.linkSync(path.join(c.test, 'package.json'), path.join(hard, 'package.json'))
+            try {
+                await refused(c, path.join(jTest, 'package.json'))
+                await refused(c, path.join(c.test, 'package.json'), jOut)
+                await refused(c, path.join(hard, 'package.json'))
+            }
+            finally {
+                fs.rmdirSync(jTest)
+                fs.rmdirSync(jOut)
+            }
+        })
+
+        it(`should refuse the 8.3 short name of the file`, async function() {
+            let c = installed('short83')
+            let short = path.join(c.test, 'PACKAG~1.JSO')
+            if (!fs.existsSync(short)) fs.linkSync(path.join(c.test, 'package.json'), short) //磁碟未啟用8.3短名者, 以同名之硬連結代替(同一檔之另一名稱)
+            await refused(c, short)
+        })
+
+        it(`should refuse when it can not be told whether the source is that file`, async function() {
+            let c = installed('unknown')
+            let target = path.join(c.test, 'package.json')
+            let statBak = fs.statSync
+            fs.statSync = (p, ...a) => {
+                if (path.resolve(String(p)) === target) throw Object.assign(new Error('denied'), { code: 'EPERM' })
+                return statBak(p, ...a)
+            }
+            try {
+                await refused(c, c.fpIn)
+            }
+            finally {
+                fs.statSync = statBak
+            }
+        })
+
+        it(`should still scan another file of the same content, and a package.json that only shares the name`, async function() {
+            let c = installed('copy')
+            let copy = path.join(c.fd, 'copy', 'package.json')
+            fs.mkdirSync(path.dirname(copy))
+            fs.copyFileSync(path.join(c.test, 'package.json'), copy)
+            assert.equal(await run(copy, c.out), null)
+            assert.equal(JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8')).source, copy)
         })
 
     })

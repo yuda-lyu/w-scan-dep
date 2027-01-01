@@ -187,9 +187,10 @@ export function gate() {
 }
 
 //fakeBrowserType, 只有截圖流程所用方法之假瀏覽器(交wpw.setBrowserTypeForTest): cards為[{ name, version, ids }], 各張截圖之內容為其「名稱@版本」, 可據以核對檔案與元件之對應;
-//summary為層級摘要(預設一層)
-export function fakeBrowserType(cards, summary) {
+//summary為層級摘要(預設一層); over為覆寫瀏覽器之方法(如close); expand={ ok, stuck }為頁面之「顯示所有」按鈕: ok顆點擊後消失, stuck顆點擊無效而一直在(ok者先被點)
+export function fakeBrowserType(cards, summary, { expand = {}, over = {} } = {}) {
     let cur = null
+    let { ok = 0, stuck = 0 } = expand
     let one = (over = {}) => {
         let l = { click: async () => {}, waitFor: async () => {}, count: async () => 0, scrollIntoViewIfNeeded: async () => {}, screenshot: async () => {}, ...over }
         l.first = () => l
@@ -213,11 +214,19 @@ export function fakeBrowserType(cards, summary) {
                 return nEval === 1 ? (summary || [{ title: '第 0 級', badge: String(cards.length) }]) : { name: cur.name, version: cur.version, ids: cur.ids }
             },
             locator: (s) => {
+                if (s.includes('顯示所有')) {
+                    return one({
+                        count: async () => ok + stuck,
+                        click: async () => {
+                            if (ok > 0) ok--
+                        },
+                    })
+                }
                 if (s.includes('.bg-red-50')) return one({ count: async () => cards.length })
                 if (s === '#component-modal > div') return one({ screenshot: async ({ path: fp }) => fs.writeFileSync(fp, `${cur.name}@${cur.version}`) })
                 return one()
             },
         }
     }
-    return { launch: async () => ({ newContext: async () => ({ newPage: async () => mkPage() }), close: async () => {}, on: () => {}, once: () => {}, off: () => {}, isConnected: () => true, version: () => 'fake' }) }
+    return { launch: async () => ({ newContext: async () => ({ newPage: async () => mkPage() }), close: async () => {}, on: () => {}, once: () => {}, off: () => {}, isConnected: () => true, version: () => 'fake', ...over }) }
 }

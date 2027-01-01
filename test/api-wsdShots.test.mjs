@@ -26,9 +26,9 @@ describe(`WScanDep screenshots and the working folder of ex-sbom (ex-sbom and th
         return { fd, fpIn: mkPrj(path.join(fd, 'prj'), `prj-${n}`), out: path.join(fd, 'out') }
     }
     let run = (c) => withEnv(env, () => h.WScanDep(c.fpIn, c.out).then(() => null, (e) => e))
-    let useBrowser = (cards, summary) => {
+    let useBrowser = (cards, summary, opt) => {
         if (restore) restore()
-        restore = wpw.setBrowserTypeForTest(fakeBrowserType(cards, summary))
+        restore = wpw.setBrowserTypeForTest(fakeBrowserType(cards, summary, opt))
     }
     let card = (name, version = '1.0.0') => ({ name, version, ids: ['CVE-2020-0001'] })
     let works = (out) => (fs.existsSync(path.join(out, 'exsbom-work')) ? fs.readdirSync(path.join(out, 'exsbom-work')) : [])
@@ -59,7 +59,9 @@ describe(`WScanDep screenshots and the working folder of ex-sbom (ex-sbom and th
         assert.equal(await run(c), null)
         let j = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8'))
         assert.equal(j.exsbom.ok, true, j.exsbom.error)
-        assert.deepEqual(j.exsbom.components.map((v) => v.name), cards.map((v) => v.name))
+        //依套件名之碼元次序, 不隨網頁卡片之次序
+        assert.deepEqual(j.exsbom.components.map((v) => v.name), ['@a/b', '@a_b', 'Foo', 'foo', 'plain', '中文', '日本'])
+        assert.deepEqual(j.exsbom.incomplete, [])
         //檔案之內容為截圖當下之元件(替身寫入), 據以核對 result.json 所指者即該元件
         for (let v of j.exsbom.components) assert.equal(fs.readFileSync(path.join(c.out, v.image), 'utf8'), `${v.name}@${v.version}`)
         let files = listFiles(path.join(c.out, 'pics')).map((p) => `./pics/${path.basename(p)}`)
@@ -69,6 +71,61 @@ describe(`WScanDep screenshots and the working folder of ex-sbom (ex-sbom and th
         let md = fs.readFileSync(path.join(c.out, 'result.md'), 'utf8')
         for (let v of j.exsbom.components) assert.ok(md.includes(`![${v.name} (${v.version})](${v.image})`), v.name)
         assert.deepEqual(works(c.out), [])
+    })
+
+    //規格: R-SHOT-ORDER-01(result.json 之元件次序: 名稱之碼元次序→版本; 含三段版本號者依數值在前, 同號者〔如預發布 9.0.0-beta〕依碼元次序)
+    it(`should list the components by name and then by version, the same for the same cards in any order`, async function() {
+        let cards = [card('b', '10.0.0'), card('b', 'abc'), card('b', '9.0.0'), card('B', '1.0.0'), card('b', '9.0.0-beta'), card('b', ''), card('a', '2.0.0'), card('b', '9.1.0')]
+        let want = [['B', '1.0.0'], ['a', '2.0.0'], ['b', '9.0.0'], ['b', '9.0.0-beta'], ['b', '9.1.0'], ['b', '10.0.0'], ['b', ''], ['b', 'abc']]
+        for (let list of [cards, [...cards].reverse()]) {
+            let c = fresh()
+            useBrowser(list)
+            assert.equal(await run(c), null)
+            let j = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8'))
+            assert.deepEqual(j.exsbom.components.map((v) => [v.name, v.version]), want)
+        }
+    })
+
+    //規格: R-EXSBOM-FAIL-01(爬取不完整者標明, 已取得之截圖照用)
+    it(`should mark the listing incomplete when a "show all" button stays after it is clicked, and keep the screenshots taken`, async function() {
+        let c = fresh()
+        useBrowser([card('plain')], undefined, { expand: { ok: 2, stuck: 3 } })
+        assert.equal(await run(c), null)
+        let j = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8'))
+        assert.deepEqual([j.exsbom.ok, j.exsbom.components.map((v) => v.name), j.exsbom.incomplete], [true, ['plain'], [{ reason: 'expand-failed', count: 3 }]])
+        assert.deepEqual(Object.keys(j.exsbom), ['ok', 'error', 'overview', 'components', 'levelSummary', 'removedRelationships', 'incomplete'])
+        assert.ok(h.logs.includes('[ex-sbom] 警告:仍有 3 個「顯示所有」未展開,漏洞套件清單可能不全'), h.logs.join('\n'))
+        assert.match(fs.readFileSync(path.join(c.out, 'result.md'), 'utf8'), /網頁爬取不完整（3 個「顯示所有」未能展開）/)
+        assert.match(fs.readFileSync(path.join(c.out, '待更新套件.md'), 'utf8'), /網頁爬取不完整/)
+    })
+
+    it(`should mark the listing incomplete for each flagged card whose package name can not be read, and say nothing when every button expands`, async function() {
+        let c = fresh()
+        useBrowser([card(''), card('plain'), card('', '2.0.0')], undefined, { expand: { ok: 3 } })
+        assert.equal(await run(c), null)
+        let j = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8'))
+        assert.deepEqual([j.exsbom.components.map((v) => v.name), j.exsbom.incomplete], [['plain'], [{ reason: 'unnamed-card', count: 2 }]])
+        assert.match(fs.readFileSync(path.join(c.out, 'result.md'), 'utf8'), /網頁爬取不完整（2 張漏洞卡片讀不到套件名）/)
+        for (let i of [1, 3]) assert.ok(h.logs.includes(`[ex-sbom] 警告:第 ${i} 張漏洞卡片讀不到套件名,未截圖,漏洞套件清單可能不全`), h.logs.join('\n'))
+        let d = fresh()
+        useBrowser([card('plain'), card('plain')], undefined, { expand: { ok: 3 } })
+        let nBefore = h.logs.length
+        assert.equal(await run(d), null)
+        assert.deepEqual(h.logs.slice(nBefore).filter((m) => m.includes('可能不全')), [])
+        let k = JSON.parse(fs.readFileSync(path.join(d.out, 'result.json'), 'utf8'))
+        //同名同版之卡片只截一次
+        assert.deepEqual([k.exsbom.components.map((v) => v.name), k.exsbom.incomplete], [['plain'], []])
+        assert.doesNotMatch(fs.readFileSync(path.join(d.out, 'result.md'), 'utf8'), /爬取不完整/)
+        assert.doesNotMatch(fs.readFileSync(path.join(d.out, '待更新套件.md'), 'utf8'), /爬取不完整/)
+    })
+
+    it(`should give incomplete as null when the screenshots failed`, async function() {
+        let c = fresh()
+        h.on.exsbom = 'throw'
+        assert.equal(await run(c), null)
+        let j = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8'))
+        assert.deepEqual([j.exsbom.ok, j.exsbom.incomplete], [false, null])
+        assert.deepEqual(Object.keys(j.exsbom), ['ok', 'error', 'overview', 'components', 'levelSummary', 'removedRelationships', 'incomplete'])
     })
 
     it(`should write none of the three results when one of them can not be composed`, async function() {
@@ -127,6 +184,25 @@ describe(`WScanDep screenshots and the working folder of ex-sbom (ex-sbom and th
         g.open()
         assert.equal((await p1).componentShots.length, 1)
         assert.equal(fs.existsSync(root), false)
+    })
+
+    it(`should finish the scan and keep the screenshots when the browser does not close (R-EXSBOM-CLOSE-01)`, async function() {
+        let c = fresh()
+        let n = 0
+        let over = {
+            close: () => {
+                n++
+                return new Promise(() => {})
+            },
+        }
+        useBrowser([card('plain')], undefined, { over })
+        assert.equal(await run(c), null)
+        assert.equal(n, 1)
+        let j = JSON.parse(fs.readFileSync(path.join(c.out, 'result.json'), 'utf8'))
+        assert.deepEqual([j.exsbom.ok, j.exsbom.components.length], [true, 1])
+        //替身沒有主行程識別碼, 故不結束任何行程, 只提示
+        assert.equal(h.logs.filter((m) => m.includes('瀏覽器未於時限內正常關閉(no-pid)')).length, 1)
+        assert.deepEqual(works(c.out), [])
     })
 
     it(`should let two scans on different output folders run at the same time, each with its own service and images`, async function() {

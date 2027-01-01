@@ -5,6 +5,8 @@
 // (2026-12-04 第 894 項: 追不出引入路徑之套件〔npm ls 失敗、回空樹或部分樹、套件名不可查詢〕明列於清單與 updateList.untraced,
 //  不再略過;R-UPDATELIST-01)
 // (2026-12-15: npm ls 改非同步並加時限〔runTool,逾時即樹狀結束;原 spawnSync 無時限且阻塞事件迴圈〕;stderr 片段先經 maskDiagText 才寫日誌。)
+// (2027-01-02: 可查詢之風險套件二個以上時,先以 npm ls --all 一次取回整棵樹、於記憶體追路徑;取不到或樹中查無者才逐套件查詢,
+//  故結果與原因同逐套件者。npm ls 之走訪與是否帶套件名無關,帶名者只是輸出時濾去與該名無關之節點;R-UPDATELIST-02)
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
 import mdCode from 'wsemi/src/mdCode.mjs'
 import { SELF_OWNED, PACKAGE_NOTES, SCAN_SCOPE_NOTE } from './config.mjs'
@@ -77,6 +79,25 @@ const UNTRACED = {
     noPath: '相依樹中查無此版本之引入路徑',
 }
 
+// 可放進 npm ls 命令列之套件名字元(經 shell,先驗字元避免命令注入)
+const isQueryable = (name) => /^[@a-z0-9._/-]+$/i.test(name)
+
+// npm ls --all --json(於 target 執行):一次取回整棵樹;取不到(逾時、無法啟動、輸出超量、非 JSON)回 null,由呼叫端退回逐套件查詢
+async function npmLsAll(target, log, timeoutMs, env) {
+    try {
+        const r = await runTool('npm ls --all --json', [], {
+            label: 'npm ls --all', timeoutMs, envName: NPM_LS_TIMEOUT_ENV, env, cwd: target, shell: true, maxBuffer: NPM_LS_MAX_BUFFER,
+        })
+        const j = JSON.parse(r.stdout)
+        if (j && typeof j === 'object') return j
+    }
+    catch (e) {
+        if (e.timedOut) log(`[update-list] ${e.message}`)
+    }
+    log('[update-list] 一次取回相依樹未成，改逐套件查詢')
+    return null
+}
+
 // npm ls <name> --json(於 target 執行),回傳 { tree };取不到回 { why: 原因 }。
 // 經 runTool(本套件之外部指令執行器:非同步、單次時限、逾時即樹狀結束、環境變數以秒設時限,與 readCallerRegistry 之 npm config 同一機制)。
 // Windows 之 npm 為 npm.cmd,須經 shell;以字串命令避免 DEP0190。
@@ -84,7 +105,7 @@ const UNTRACED = {
 // npm ls 遇問題會以非 0 結束但 stdout 仍含合法 JSON;偶發空輸出(或無法啟動、輸出超量)則重試一次。逾時不重試(同一指令卡住,再等一輪只是加倍等待),直接回逾時原因。
 // stderr 片段寫入日誌前先經 maskDiagText(遮憑證、單行化、超過 120 個 code point 者截斷並接 ...;npm 之 stderr 可能含倉庫網址帳密或權杖)
 async function npmLs(target, name, log, timeoutMs, env) {
-    if (!/^[@a-z0-9._/-]+$/i.test(name)) return { why: UNTRACED.name }
+    if (!isQueryable(name)) return { why: UNTRACED.name }
     for (let attempt = 0; attempt < 2; attempt++) {
         let r
         try {
@@ -137,7 +158,7 @@ function fixEdge(path) {
 
 const label = (n) => n.root ? `主系統 package.json（${n.name}）` : n.name
 
-// 計算待更新結構(非同步:逐一以 npm ls 追引入路徑,結果順序同掃描結果之順序)。timeoutMs 為單次 npm ls 之時限(毫秒,預設 NPM_LS_TIMEOUT_DEFAULT 秒;WScanDep 傳入 npmLsTimeoutMs() 之值);env 為 npm ls 之環境變數(預設 process.env)
+// 計算待更新結構(非同步:以 npm ls 追引入路徑〔見上〕,結果順序同掃描結果之順序)。timeoutMs 為單次 npm ls 之時限(毫秒,預設 NPM_LS_TIMEOUT_DEFAULT 秒;WScanDep 傳入 npmLsTimeoutMs() 之值);env 為 npm ls 之環境變數(預設 process.env)
 export async function computeUpdateList(target, scan, exsbom, log = console.log, { timeoutMs = NPM_LS_TIMEOUT_DEFAULT * 1000, env = process.env } = {}) {
     const leaves = collectLeaves(scan, exsbom)
         .filter((l) => !Object.hasOwn(PACKAGE_NOTES, l.name)) // vue/xlsx 屬已知案例(見報告),不列入連鎖更新
@@ -145,9 +166,16 @@ export async function computeUpdateList(target, scan, exsbom, log = console.log,
     const cascades = []          // { leaf, chainStr }
     const untraced = [] // { name, version, ids, cvss, fixed, reason }:追不出引入路徑者
 
+    // 只有一個可查詢者時逐套件查詢即只起一次 npm ls,不另取整棵樹
+    const whole = leaves.filter((l) => isQueryable(l.name)).length > 1 ? await npmLsAll(target, log, timeoutMs, env) : null
+
     for (const leaf of leaves) {
-        const ls = await npmLs(target, leaf.name, log, timeoutMs, env)
-        const paths = ls.tree ? findPaths(ls.tree, leaf.name, leaf.version) : []
+        let ls = null
+        let paths = whole && isQueryable(leaf.name) ? findPaths(whole, leaf.name, leaf.version) : []
+        if (paths.length === 0) {
+            ls = await npmLs(target, leaf.name, log, timeoutMs, env)
+            paths = ls.tree ? findPaths(ls.tree, leaf.name, leaf.version) : []
+        }
         if (paths.length === 0) {
             // npm ls 遇相依問題亦帶 error 而樹仍完整,故只在查無引入路徑時才依 error 區分原因
             const reason = ls.why || (ls.tree.error ? UNTRACED.error : UNTRACED.noPath)
@@ -195,7 +223,7 @@ function untracedSection(untraced, no) {
 }
 
 // 產製 z待更新套件.md
-export function buildUpdateListMd({ target, date, updateList, exsbomFailed = false }) {
+export function buildUpdateListMd({ target, date, updateList, exsbomFailed = false, exsbomIncomplete = false }) {
     const { byOrigin, cascades, untraced = [] } = updateList
     const L = []
     L.push('# 待更新套件清單')
@@ -207,6 +235,10 @@ export function buildUpdateListMd({ target, date, updateList, exsbomFailed = fal
     // ex-sbom 截圖失敗時,其判定之漏洞套件未納入(2026-10-29,Gitea #24)
     if (exsbomFailed) {
         L.push('> 註：本次 ex-sbom 截圖失敗，本清單只依 osv-scanner 與 grype 之結果，ex-sbom 判定之漏洞套件未納入。')
+        L.push('')
+    }
+    if (exsbomIncomplete) {
+        L.push('> 註：本次 ex-sbom 網頁爬取不完整，ex-sbom 判定之漏洞套件可能有漏列（詳見掃描報告）。')
         L.push('')
     }
     L.push('> 原理：每個風險套件都由一或多個「最底層之自有套件」引入。只要該底層自有套件更新其直接依賴')

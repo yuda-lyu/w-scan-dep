@@ -55,7 +55,7 @@
 | Grep `spawnSync\(` 於 `src/scan.mjs` | 無 | 已套 |
 | Grep `runTool\(` 於 `src/` | 定義在 `src/proc.mjs`;呼叫只有 `src/scan.mjs` 之 `run`(syft 一處、grype 一處、osv-scanner 兩處〔markdown、json〕,皆經 `run`) | 已套(4 次呼叫皆有時限) |
 | Grep `W_SYFT_TIMEOUT\|W_GRYPE_TIMEOUT\|W_OSV_SCANNER_TIMEOUT` 於 `src/`、`README.md` | `src/scan.mjs` 之 `SCAN_TIMEOUTS`;`src/WScanDep.mjs` 註解與 JSDoc;README 引用區塊〈掃描工具時限〉(在〈外部執行檔〉節之前)與〈Breaking changes〉 | 已套 |
-| 同類(其餘外部指令無時限):Grep `spawnSync\(` 於 `src/` | 2026-12-15 sd1221 前:`updatelist.mjs` 之 `npm ls`、`exsbom.mjs` 之 netstat/netsh/tasklist/taskkill 皆無時限(原判「本機指令瞬間完成」而刻意不套);現:`npm ls` 改經 `runTool`、netstat/netsh/tasklist 各帶 30 秒、殺樹經 wsemi(帶 `timeout`) | **已套**(全集與處置見 R-EXTOOL-TIMEOUT-01) |
+| 同類(其餘外部指令無時限):Grep `spawnSync\(` 於 `src/` | 2026-12-15 sd1221 前:`updatelist.mjs` 之 `npm ls`、`exsbom.mjs` 之 netstat/netsh/tasklist/taskkill 皆無時限(原判「本機指令瞬間完成」而刻意不套);現:`npm ls` 改經 `runTool`、netstat/netsh/行程清單查詢各帶 30 秒、殺樹經 wsemi(帶 `timeout`) | **已套**(全集與處置見 R-EXTOOL-TIMEOUT-01) |
 
 ### 對應測試
 
@@ -107,9 +107,9 @@
 
 ### 規則(程式碼須長成什麼樣)
 
-1. **不得有無時限之外部程式呼叫**:`spawn`／`spawnSync`／`execFile*` 一律帶時限;會再起子行程者(npm、cmd.exe 包裝)以非同步 `runTool`(樹狀結束),不用 `spawnSync` 之 `timeout`(只終止直接子行程且整段阻塞).系統指令(netstat、netsh、tasklist)為單一程式、無子行程樹,以 `spawnSync` 之 `timeout`(`SYS_TOOL_MS` 30 秒)為限.
+1. **不得有無時限之外部程式呼叫**:`spawn`／`spawnSync`／`execFile*` 一律帶時限;會再起子行程者(npm、cmd.exe 包裝)以非同步 `runTool`(樹狀結束),不用 `spawnSync` 之 `timeout`(只終止直接子行程且整段阻塞).系統指令(netstat、netsh,及行程清單查詢)為單一程式、無子行程樹,以 `spawnSync` 之 `timeout`(`SYS_TOOL_MS` 30 秒)為限.
 2. **`npm ls`**:`src/updatelist.mjs` 之 `npmLs` 經 `src/proc.mjs` 之 `runTool('npm ls <名> --json', [], { label: 'npm ls', timeoutMs, envName: 'W_NPM_LS_TIMEOUT', cwd, shell: true, maxBuffer })`(非同步)。**為何選 `runTool` 而非 wsemi `execCli`**:同套件 `npm config list --json` 已用 `runTool` 且 `shell: true`(Windows 之 `npm` 為 `npm.cmd`,`execCli` 無 shell 選項);`runTool` 已有環境變數(秒)之時限約定、`taskkill` 樹狀結束與逾時訊息及其守門測試(R-TREEKILL-PATH-01);`execCli` 逾 `maxBuffer` 回 `ok: true` 加 `truncated: true`(靜默截斷)而不拋。時限單次(每個被標注之套件各一次),預設 60 秒(`W_NPM_LS_TIMEOUT`,正數秒、至多 2147483,值不合法於任何下載與寫入前拋錯,與 `W_NPM_CONFIG_TIMEOUT` 同寫法);逾時結束整個子行程樹,**該套件列入〈無法追出引入路徑之套件〉**(`UNTRACED.timeout` 固定詞彙 `npm ls 逾時未完成（可設環境變數 W_NPM_LS_TIMEOUT 調整時限）`),日誌兩行(runTool 之逾時訊息一行、追不出引入路徑一行),**不重試**(其他失敗重試至多 2 次),不使整個掃描中止(R-UPDATELIST-01:不以「無事」呈現);命令注入之防護(套件名只收 `/^[@a-z0-9._/-]+$/i`,否則不執行 `npm ls` 並列入無法追出者)不放寬;日誌內之 stderr 片段(超過 120 個 code point 者截斷並接 `...`,最長 123)先經 wsemi `maskDiagText(…, [], { oneline: true, maxLen: 120 })`.`computeUpdateList` 為 async(呼叫端 `await`,結果順序不變:依被標注套件之順序逐一查詢).
-3. **系統指令**:netstat(`listeningPorts`)、netsh(`excludedPorts`,ipv4／ipv6 各一次)、tasklist(`processNames`)各帶 `timeout: SYS_TOOL_MS`;逾時之處置見 R-EXSBOM-PORT-01 規則 6(netstat fail-closed 拋錯、netsh 略過該族、tasklist 失敗或逾時回空表).**凡以 `spawnSync` 取系統指令輸出者,先判 `r.error` 與 `r.status`,不解析失敗或逾時前之部分輸出**(2026-12-16 sd1221b:`processNames` 原未判,逾時前之部分輸出被採用).
+3. **系統指令**:netstat(`listeningPorts`)、netsh(`excludedPorts`,ipv4／ipv6 各一次)各帶 `timeout: SYS_TOOL_MS`;行程清單(`processNames`)經 wsemi `execProcessList({ useSync: true, timeout: SYS_TOOL_MS })`(2027-01-02 起,原 tasklist),查詢失敗或逾時回空表.逾時之處置見 R-EXSBOM-PORT-01 規則 6(netstat fail-closed 拋錯、netsh 略過該族).**凡以 `spawnSync` 取系統指令輸出者,先判 `r.error` 與 `r.status`,不解析失敗或逾時前之部分輸出**.
 4. **逾時(含殺樹未確認、無法啟動)之後,呼叫端行程不得被子行程拖住**(2026-12-16 sd1221b):`runTool` 於任何拋錯之前一律 `child.stdout.destroy()`／`stderr.destroy()`(子孫行程仍握著管道——殺樹失敗,或中間父行程已結束而脫離父子鏈、`taskkill /T` 追不到者——時,本端讀取管道使事件迴圈不得結束);`waitChild` 於殺樹後仍未見子行程結束(`gone` 假)時 `child.unref()`(`npm install` 之 `stdio: 'inherit'` 無管道,只需此項).以真子行程驗:`test/api-runToolHostExit.test.mjs`(宿主不呼叫 `process.exit`,須自然結束).
 5. **「已結束子行程樹」之措辭須寫明涵蓋範圍**(2026-12-16 sd1221b):`taskkill /F /T` 依呼叫當下之父 PID 關係追樹,中間父行程已先結束者之子孫不在其內、離開碼仍為 0;故 `killNote` 之確認分支為「已結束…子行程樹(已脫離父子鏈之行程不在內)」,不得改回只寫「已結束…子行程樹」.
 6. **環境變數之錯誤訊息只帶變數名與範圍,不回顯其值**(dspec〈輸入參數之檢測機制〉K9;2026-12-16 sd1221b):`timeoutMsFromEnv` 之訊息 `環境變數 <名> 須為正數(秒,至多 2147483)`.
@@ -126,12 +126,13 @@
 | `install.mjs` `npmInstall` | `npm install` | `W_NPM_INSTALL_TIMEOUT`(1200 秒) | 樹狀結束(R-NPM-TIMEOUT-01) |
 | `npmRegistry.mjs` `readCallerRegistry` → `runTool` | `npm config list --json` | `W_NPM_CONFIG_TIMEOUT`(60 秒) | 逾時即中止(R-NPM-REGISTRY-01) |
 | `updatelist.mjs` `npmLs` → `runTool` | `npm ls <名> --json` | `W_NPM_LS_TIMEOUT`(60 秒,單次) | **2026-12-15 新增**(原無時限) |
+| `updatelist.mjs` `npmLsAll` → `runTool` | `npm ls --all --json` | 同上(單次) | 2027-01-02(R-UPDATELIST-02);逾時即改逐套件查詢 |
 | `exsbom.mjs` `launchOnce` | ex-sbom 常駐服務(`spawn`,非一次性指令) | 就緒期限 `READY_MS` 90 秒(每次嘗試),結束時 `stopChild`(殺樹 15 秒、`waitExit` 5＋5 秒) | 本套件不呼叫 `ex-sbom.exe --version` 之類一次性指令;版本取自 `bin/manifest.json`(`toolVersions.mjs` 讀檔),故無「不返回」之站點 |
 | `exsbom.mjs` `portListeners` → wsemi `execProcessPortPids`(`useSync: true`) | netstat、powershell(`Get-NetTCPConnection`) | `QUERY_TIMEOUT_MS` 20 秒(每個子指令);`ownsPortRetry` 至多 3 輪 | R-EXSBOM-PORT-01 |
 | `exsbom.mjs` `stopChild`、`proc.mjs` `killTree` → wsemi `execProcessKillPid`(`useSync: true`) | taskkill | `timeout`(15 秒) | R-TREEKILL-PATH-01 |
 | `exsbom.mjs` `listeningPorts` | netstat | `SYS_TOOL_MS` 30 秒 | **2026-12-15 新增** |
 | `exsbom.mjs` `excludedPorts` | netsh(×2) | `SYS_TOOL_MS` 30 秒 | **2026-12-15 新增** |
-| `exsbom.mjs` `processNames` | tasklist | `SYS_TOOL_MS` 30 秒 | **2026-12-15 新增** |
+| `exsbom.mjs` `processNames` | 行程清單查詢(wsemi `execProcessList`;2027-01-02 起,原 tasklist) | `SYS_TOOL_MS` 30 秒 | **2026-12-15 新增時限** |
 | `toolg/genBinManifest.mjs` `extractMember` → `execCli` | bsdtar(`tar`)解壓 | 120 秒 | **2026-12-15**(原同步 `execFileSync`、無時限) |
 | `toolg/genBinManifest.mjs` 之 `fetch` 與下載 | HTTP(非程式) | 重試至多 3 次(R-GENBIN-NET-01);下載經 wsemi `fsDownloadVerify` 系函數(自有時限) | — |
 | 測試端:`test/unit-genBinManifest.test.mjs` 之 `node --version` | node | 一次性、固定短命令 | 僅驗攔截,非產品站點 |

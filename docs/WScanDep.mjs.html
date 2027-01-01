@@ -77,9 +77,13 @@
 //  ——原未檢,fdOut 為 '' 即以工作目錄為輸出夾而清除、覆寫其 test/、刪其 pics/;掃描工具之結果檔解析失敗即 reject,不再當成無漏洞,見 scan.mjs)
 // (2026-12-30 修正: 上次之結果於掃描開始前即刪除、三個結果檔組好後才依序以原子寫入寫出,見 results.mjs;快取位置之檢查先於取得工具;
 //  路徑、opt 與環境變數於呼叫當下即定,見 callEnv.mjs;同一行程內對同一 fdOut 之掃描依序執行)
+// (2027-01-02 修正: 來源即輸出資料夾 test 內之 package.json 者拒絕〔原刪其 node_modules、package-lock.json、.npmrc 後就地重裝〕;
+//  輸入檢測於排隊之前即開始,無效者不等前次掃描即拒絕;result.json 之 exsbom.components 依套件名、版本排序;ex-sbom 網頁爬取不完整者
+//  以 exsbom.incomplete 與報告註記標明)
 // 流程:
-//   入口) 檢測參數與時限、解析路徑、取環境變數副本;同一 fdOut 之前一次掃描未結束者等其結束
-//   0) 檢查快取根不在 fdOut 之 test、pics、exsbom-work 內,再經 ensureBins 取得 syft/grype/osv-scanner/ex-sbom(清單為 bin/manifest.json,校驗 SHA-256 與大小;取不到時即中止,不待 npm install 後才發現)
+//   入口) 檢測參數與時限、解析路徑、取環境變數副本;輸入(package.json、來源非 fdOut/test 內之檔、快取根不在 fdOut 之 test、pics、exsbom-work 內)
+//         於排隊之前即開始檢測,無效者立即拒絕;同一 fdOut 之前一次掃描未結束者等其結束
+//   0) 重做上述輸入檢測(排隊期間檔案可能已變),再經 ensureBins 取得 syft/grype/osv-scanner/ex-sbom(清單為 bin/manifest.json,校驗 SHA-256 與大小;取不到時即中止,不待 npm install 後才發現)
 //   0b) 刪除 fdOut 上次之 result.json、result.md、待更新套件.md 與 pics(刪不掉即中止)
 //   1) 清除 fdOut/test 上次安裝殘留,複製 package.json,寫入沿用呼叫端專案倉庫位址之 .npmrc,並 npm install --omit=dev(只裝正式相依樹;產出 package-lock.json 與 node_modules;逾時即中止;裝後驗證無 dev 套件,有即中止)
 //   2) 以上述工具掃描 fdOut/test
@@ -88,11 +92,14 @@
 //   5) 依 待更新套件.md → result.md → result.json 之次序寫出(result.json 存在即代表三檔俱全)
 // 回傳 'ok'(截圖失敗時亦同,由 result.json 之 exsbom.ok 辨識)。
 import { mkdir, rm } from 'node:fs/promises'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import nowDay2str from 'wsemi/src/nowDay2str.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
+import foldFileName from 'wsemi/src/foldFileName.mjs'
+import fsIsSameFile from 'wsemi/src/fsIsSameFile.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import pmKeyMutex from 'wsemi/src/pmKeyMutex.mjs'
+import cmpComponent from './cmpComponent.mjs'
 import { snapshotCallEnv, binCacheRoot } from './callEnv.mjs'
 import { resolvePackageJson } from './pkgJsonPath.mjs'
 import { clearPrevResults, writeResults } from './results.mjs'
@@ -118,8 +125,21 @@ function chkPathParam(v, name) {
 // 同一輸出資料夾之掃描依呼叫次序先後執行,不同資料夾互不等候(R-OUT-QUEUE-01)。只及於本行程:跨行程者不支援,見 README〈已知限制〉
 const outMutex = pmKeyMutex()
 
-// 輸出資料夾之識別:實體位置(連結、8.3 短名、大小寫不同之寫法皆歸於同一處;尚未存在者取其既存上層之實體位置)
-const outKeyOf = (outDir) => (fsRealPath(outDir) ?? outDir).toLowerCase()
+// 輸出資料夾之識別:實體位置(連結、8.3 短名、大小寫不同之寫法皆歸於同一處;尚未存在者取其既存上層之實體位置)。
+// 大小寫之折疊取 wsemi foldFileName(逐碼位轉小寫,不依字串位置):整串 toLowerCase 會把詞尾之 Σ 轉為 ς,尚未建立之兩個寫法即得不同之鍵而並行
+const outKeyOf = (outDir) => foldFileName(fsRealPath(outDir) ?? outDir)
+
+// 輸入之檢測(R-OUT-QUEUE-01 規則 2:於排隊之前即開始;輪到執行時再做一次,排隊期間檔案可能已變),回傳 package.json 之路徑:
+// fpIn 須為 package.json 或含之之資料夾;不可為 &lt;fdOut>/test/package.json(R-PKGJSON-SAME-01:該資料夾為隔離安裝目標,其 node_modules、
+// package-lock.json 與 .npmrc 會被刪除改寫,含大小寫、..、連結、8.3 短名之別稱,無法判定是否同一檔者亦拒);快取根不可在 fdOut 之 test、pics、exsbom-work 內
+async function checkInputs(fpInAbs, layout, env) {
+    const pkgJson = await resolvePackageJson(fpInAbs)
+    if (fsIsSameFile(pkgJson, join(layout.testDir, 'package.json'), { whenUnknown: true })) {
+        throw new Error(`fpIn 不可為輸出資料夾 test 內之 package.json(該資料夾為隔離安裝目標,其 node_modules、package-lock.json、.npmrc 會被刪除改寫):${pkgJson};請改用他處之 fdOut`)
+    }
+    assertToolsOutside([binCacheRoot(env)], layout)
+    return pkgJson
+}
 
 // updateList(含 Map)序列化為純 JSON
 function serializeUpdateList(ul) {
@@ -155,7 +175,7 @@ function serializeUpdateList(ul) {
  *
  * npm install之時限由環境變數W_NPM_INSTALL_TIMEOUT(秒，正數，至多2147483)指定，預設1200(20分鐘)，逾時即結束整個安裝子行程樹並reject含「逾時」之錯誤；值不為正數時於任何下載與寫入前reject。
  * syft、grype、osv-scanner之單次執行時限各由環境變數W_SYFT_TIMEOUT(預設3600秒)、W_GRYPE_TIMEOUT(預設1800秒，首次執行含下載漏洞資料庫)、W_OSV_SCANNER_TIMEOUT(預設600秒，osv-scanner對markdown與json各跑一次、各自計時)指定(秒，正數，至多2147483)，逾時即結束該工具之整個子行程樹並reject含「逾時」與工具名之錯誤(此時不寫出result.*)；值不為正數時於任何下載與寫入前reject。預設值依實測(1364個元件：syft暖6秒、冷81秒、本機被他程序占滿時519秒；grype冷資料庫86秒；osv-scanner每次3.5秒內)訂定，取實測最大值之5倍以上。
- * 待更新套件清單(updateList)追引入路徑所用之npm ls(每個風險套件一次，失敗時重試一次)為非同步，單次時限由環境變數W_NPM_LS_TIMEOUT(秒，正數，至多2147483)指定，預設60，逾時即結束該npm ls之子行程樹，該套件列於「無法追出引入路徑之套件」(原因為固定詞彙，逾時不重試，不使整體失敗)；值不為正數時於任何下載與寫入前reject。
+ * 待更新套件清單(updateList)追引入路徑所用之npm ls為非同步：風險套件二個以上時先以npm ls --all一次取回整棵相依樹，取不到或樹中查無之套件才逐套件查詢(每個一次，失敗時重試一次)；單次時限由環境變數W_NPM_LS_TIMEOUT(秒，正數，至多2147483)指定，預設60，逾時即結束該npm ls之子行程樹，逐套件查詢逾時者該套件列於「無法追出引入路徑之套件」(原因為固定詞彙，逾時不重試，不使整體失敗)；值不為正數時於任何下載與寫入前reject。
  *
  * ex-sbom之任何失敗(啟動失敗、截圖期間意外結束、分析SBOM失敗等)只作廢截圖：仍resolve 'ok'並寫出syft、grype、osv-scanner之結果，result.json之exsbom.ok為false、exsbom.error為原因(截圖期間意外結束時附ex-sbom.log之fatal error/panic及其後數行)，並刪除fdOut/pics；呼叫端以exsbom.ok判斷是否採用截圖。
  * ex-sbom v0.2.0對相依關係含循環之SBOM會無限遞迴而結束(npm常見，如es-abstract與string.prototype.trim互相依賴)：本套件上傳前於副本剔除構成循環之關係(syft原檔不動，grype與osv-scanner不受影響)，剔除者列於result.json之exsbom.removedRelationships([{ from, to, relationshipType, spdxElementId, relatedSpdxElement }]，無循環為[]，截圖失敗且尚未算出時為null)。
@@ -238,7 +258,14 @@ async function WScanDep(fpIn, fdOut, opt) {
     const fpInAbs = resolve(fpIn)
     const layout = resolveLayout(fdOut)
 
-    return outMutex(outKeyOf(layout.outDir), () => scanTo({ fpInAbs, layout, env, systemName, packageNotes, installTimeoutMs, configTimeoutMs, lsTimeoutMs, scanTimeouts }))
+    // 輸入檢測於呼叫當下即開始(R-OUT-QUEUE-01 規則 2):無效者立即拒絕,不等前一次掃描。排隊之先後仍依呼叫次序(先入列,輪到時才取該檢測之結果,
+    // 不因檢測快慢而插隊);已拒絕者輪到時不做任何事,其拒絕已由回傳之 promise 交給呼叫端
+    const checked = checkInputs(fpInAbs, layout, env)
+    const queued = outMutex(outKeyOf(layout.outDir), () => checked.then(
+        () => scanTo({ fpInAbs, layout, env, systemName, packageNotes, installTimeoutMs, configTimeoutMs, lsTimeoutMs, scanTimeouts }),
+        () => {},
+    ))
+    return checked.then(() => queued)
 }
 
 // 一次掃描之全部步驟(參數皆於 WScanDep 入口檢測、解析完畢;此處以下不讀 process.env 與工作目錄)
@@ -248,7 +275,7 @@ async function scanTo({ fpInAbs, layout, env, systemName, packageNotes, installT
     // 報告日期:執行主機本地之日曆日 'YYYY-MM-DD'(R-DATE-01)
     const date = nowDay2str()
 
-    const pkgJson = await resolvePackageJson(fpInAbs)
+    const pkgJson = await checkInputs(fpInAbs, layout, env)
 
     log('════════════════════════════════════════════')
     log(' WScanDep 依賴套件漏洞掃描')
@@ -259,8 +286,7 @@ async function scanTo({ fpInAbs, layout, env, systemName, packageNotes, installT
     log('════════════════════════════════════════════')
 
     // 0) 經 ensureBins 取得掃描工具(依 bin/manifest.json 校驗;取不到即中止,不待 npm install 數分鐘後才發現)
-    //    快取位置之檢查先於取得:位置不當者不下載、不寫入任何檔;取得後再以實際路徑檢查一次
-    assertToolsOutside([binCacheRoot(env)], layout)
+    //    快取位置之檢查先於取得(見 checkInputs):位置不當者不下載、不寫入任何檔;取得後再以實際路徑檢查一次
     log('[tools] 取得/檢查掃描工具(bin/manifest.json,校驗 SHA-256 與大小)...')
     const onProgress = (ev) => {
         if (ev.step === 'manifest' &amp;&amp; ev.source === 'baseline') log('[tools] 取不到主幹清單,改用套件內基準清單')
@@ -317,7 +343,7 @@ async function scanTo({ fpInAbs, layout, env, systemName, packageNotes, installT
         catch (er) {
             log(`[ex-sbom] 警告:無法刪除截圖夾 ${picsDir}(${er.code || er.message}),其內截圖非本次結果`)
         }
-        exsbom = { ok: false, error: e.message, overviewShot: null, componentShots: [], summary: [], removedRelationships: e.removedRelationships ?? null }
+        exsbom = { ok: false, error: e.message, overviewShot: null, componentShots: [], summary: [], removedRelationships: e.removedRelationships ?? null, incomplete: null }
     }
 
     // 4) 三個結果檔之內容先全部組好(任一者組不出來即拋錯,不留下部分結果)
@@ -339,9 +365,11 @@ async function scanTo({ fpInAbs, layout, env, systemName, packageNotes, installT
             overview: exsbom.overviewShot ? picRel(exsbom.overviewShot) : null,
             components: (exsbom.componentShots || []).map((c) => ({
                 name: c.name, version: c.version, ids: c.ids, image: picRel(c.shot),
-            })),
+            })).sort(cmpComponent),
             levelSummary: exsbom.summary,
             removedRelationships: exsbom.removedRelationships,
+            // 網頁爬取不完整之原因(清單可能不全);[] 為完整,截圖失敗者 null(無清單)
+            incomplete: exsbom.incomplete,
         },
         updateList: serializeUpdateList(updateList),
     }
@@ -349,7 +377,7 @@ async function scanTo({ fpInAbs, layout, env, systemName, packageNotes, installT
     //    md 報告 result.md(圖以相對路徑 ./pics)
     const report = buildReport({ target: pkgJson, toolVersions: tools, scan, exsbom, date, picsPrefix: './pics/', systemName, packageNotes })
     //    連鎖更新清單 待更新套件.md
-    const update = buildUpdateListMd({ target: pkgJson, date, updateList, exsbomFailed: !exsbom.ok })
+    const update = buildUpdateListMd({ target: pkgJson, date, updateList, exsbomFailed: !exsbom.ok, exsbomIncomplete: (exsbom.incomplete || []).length > 0 })
 
     // 5) 寫出(result.json 最後寫)
     const fps = writeResults(outDir, { json, report, update })
@@ -383,7 +411,7 @@ export default WScanDep
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 15:04:04 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Jan 02 2027 05:08:06 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

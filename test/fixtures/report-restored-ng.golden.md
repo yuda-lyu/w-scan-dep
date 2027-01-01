@@ -36,7 +36,7 @@ grype 掃描結果：semver(7.0.0) → GHSA-c2qf-rxjj-qqgw [Medium]。
 
 使用 ex-sbom 通過網頁呈現：
 
-ex-sbom 截圖失敗，本次無截圖（ex-sbom(PID 1)於截圖期間意外結束(離開碼 2),本次截圖作廢）。
+ex-sbom 截圖失敗，本次無截圖（`ex-sbom(PID 1)於截圖期間意外結束(離開碼 2),本次截圖作廢`）。
 
 ex-sbom 結束前之輸出（摘錄）：
 

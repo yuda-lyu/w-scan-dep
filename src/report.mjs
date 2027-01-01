@@ -2,10 +2,17 @@
 // 產出之 md 內圖片路徑相對於報告檔(位於 ROOT),截圖置於 ROOT/shots。
 import { basename } from 'node:path'
 import mdCode from 'wsemi/src/mdCode.mjs'
+import mdCodeBlock from 'wsemi/src/mdCodeBlock.mjs'
 import { PACKAGE_NOTES, GUIDE_URL, TOOLS, SCAN_SCOPE_NOTE } from './config.mjs'
 import { resolveSystemName, mergePackageNotes } from './scanOpt.mjs'
 
 const REPO_OF = Object.fromEntries(TOOLS.map((t) => [t.key, t.repo]))
+
+// ex-sbom 網頁爬取不完整之原因(exsbom.incomplete,見 exsbom.mjs)→ 報告用語
+const INCOMPLETE_TEXT = {
+    'expand-failed': (n) => `${n} 個「顯示所有」未能展開`,
+    'unnamed-card': (n) => `${n} 張漏洞卡片讀不到套件名`,
+}
 
 // 由掃描結果組出被標注漏洞之套件清單(以 osv 為主,grype 補充)
 function flaggedPackages(scan) {
@@ -94,16 +101,20 @@ export function buildReport({ target, toolVersions, scan, exsbom, date, picsPref
     if (exFailed) {
         // 原因首行;截圖期間意外結束者其後為 ex-sbom.log 摘錄,取前 6 行附於程式碼區塊(全文見 result.json 之 exsbom.error)
         const [head, ...excerpt] = String(exsbom.error || '').split('\n')
-        L.push(`ex-sbom 截圖失敗，本次無截圖（${head.replace(/;ex-sbom\.log 摘錄:$/, '')}）。`)
+        L.push(`ex-sbom 截圖失敗，本次無截圖（${mdCode(head.replace(/;ex-sbom\.log 摘錄:$/, ''))}）。`)
         L.push('')
         if (excerpt.length) {
             L.push('ex-sbom 結束前之輸出（摘錄）：')
             L.push('')
-            L.push('```')
-            L.push(...excerpt.slice(0, 6))
-            L.push('```')
+            L.push(mdCodeBlock(excerpt.slice(0, 6).join('\n')))
             L.push('')
         }
+    }
+    const incomplete = exFailed ? [] : (exsbom?.incomplete || [])
+    if (incomplete.length) {
+        const why = incomplete.map((x) => INCOMPLETE_TEXT[x.reason](x.count)).join('、')
+        L.push(`註：本次 ex-sbom 網頁爬取不完整（${why}），下列 ex-sbom 之截圖與漏洞套件清單可能不全。`)
+        L.push('')
     }
     const removed = exFailed ? [] : (exsbom?.removedRelationships || [])
     if (removed.length) {

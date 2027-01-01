@@ -666,6 +666,26 @@ describe('parseWsdOpt (WScanDep third argument)', function() {
             assert.strict.deepStrictEqual(seen, [])
         })
 
+        //警告呼叫後不等結果(dspec〈呼叫函數並處置錯誤之作法〉): 回傳只有 then 之物件(如延遲執行之查詢建構器)者不呼叫其 then, 即不啟動其查詢。
+        //只以未宣告之鍵觸發本套件自行輸出之警告(各鍵型別不合之警告出自 wsemi 之讀取器, 其出口之處置不在本套件)
+        it('funLog 回傳只有 then 之物件: 不呼叫其 then', async function() {
+            let n = 0
+            let nCall = 0
+            let thenOnly = {
+                then: () => {
+                    n++
+                },
+            }
+            let funLog = () => {
+                nCall++
+                return thenOnly
+            }
+            parseWsdOpt({ debug: true, zz: 1, funLog })
+            await new Promise((resolve) => setImmediate(resolve))
+            assert.strict.strictEqual(nCall, 1)
+            assert.strict.strictEqual(n, 0)
+        })
+
         it('funLog 非函數: 警告該鍵並改用 console.warn(其餘警告亦走 console.warn)', function() {
             parseWsdOpt({ debug: true, systemName: 5, funLog: 'x' })
             assert.strict.deepStrictEqual(warns, [

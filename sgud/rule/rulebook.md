@@ -17,6 +17,7 @@
 | R-REPORT-TEXT-01 | 報告用語由呼叫端傳入:預設文字與預設套件說明中立(不含使用端之系統名、專案名、計畫名與其現況規劃);`opt.systemName`、`opt.packageNotes`(新增或覆寫套件說明)、`opt.debug`、`opt.funLog`;輸入檢測依 dspec〈輸入參數之檢測機制〉(排程第 330 項,使用者 2026-11-06 裁定) | 本檔 |
 | R-SCAN-SCOPE-01 | 掃描範圍只算 dependencies:隔離安裝 `npm install --omit=dev`、`result.json` 之 `scope`、`result.md`／`待更新套件.md` 之範圍說明、`updateList` 只剩正式相依樹、範圍不受呼叫端 npm 設定影響〔子行程環境移除抵消 `--omit=dev` 者＋安裝後驗證,有 dev 套件即拋錯〕(Gitea #27,使用者裁定,2026-10-30 run01、run02) | 本檔 |
 | R-PW-ONLY-01 | Chromium 系瀏覽器之啟動一律經自有套件 `w-playwright`(對應其帳本 R-PW-ONLY 與 R-PW-WIRING):`src`、`test`、`toolg` 無 `playwright`／`playwright-core` 之直接匯入,`package.json` 不宣告之;唯一啟動點 `src/exsbom.mjs` 有接線測試(排程第 442 項,2026-11-13 任務 20261113103344 pm-sd) | 本檔 |
+| R-EXSBOM-CLOSE-01 | 截圖用瀏覽器之關閉一律經 w-playwright `closeBrowser`(限時;卡住者結束其行程),不使掃描停住(2027-01-02) | `rulebook_exsbom.md` |
 | R-PATHIN-01 | 「路徑是否位於某資料夾內」一律用 wsemi `isPathInside`,不自寫分段或字串前綴比對;基準夾本身亦算在內者另加同一路徑判定(排程第 737 項) | 本檔 |
 | R-PLAINOBJ-01 | 「是否為一般物件」(dspec 表 O1、§4 V4)一律用 wsemi `isPlainObj`,不自寫判型(排程第 789 項,2026-12-01) | 本檔 |
 | R-OPT-READER-01 | `WScanDep` 與 `WScanDep.ensureBins` 之 `opt` 一律經 wsemi `getOptReader` 讀取(dspec §4 V4 丙):只讀自有屬性、每鍵一次;`WScanDep` 之鍵皆一般之鍵,故非一般物件之 `opt` 視為未給,已移除之 `fdTools` 給了即拒(V6);`ensureBins` 轉傳下游之嚴格鍵,故非一般物件或不可讀之 `opt` 拒收(排程第 795 項,2026-12-02;sd795b 依主控裁定恢復 V6 並增 `ensureBins`) | 本檔 |
@@ -25,19 +26,22 @@
 | R-PATH-PARAM-01 | 必須之路徑參數(`fpIn`、`fdOut`)給了而無效即拒,先於任何下載、讀取、刪除與寫入(排程第 894 項,2026-12-04) | 本檔 |
 | R-SCAN-RESULT-01 | 掃描工具結果檔讀不到、解析失敗或非該工具之結果即失敗,不以空清單代替;osv-scanner 兩次皆 128 且無輸出檔為唯一合法之無結果(排程第 894 項) | 本檔 |
 | R-UPDATELIST-01 | 追不出引入路徑之套件明列(清單與 `updateList.untraced`),不略過、不稱無需更新;「外部工具失敗而呈現為無事」之站點全集(排程第 894 項續) | 本檔 |
+| R-UPDATELIST-02 | 追引入路徑先以 `npm ls --all` 一次取回整棵樹,取不到或查無者才逐套件查詢(結果與原因同逐套件者) | `rulebook_scan.md` |
 | R-WSEMI-REUSE-01 | 存在性判定、數字字串、逾時競速、延遲、JSON 讀檔、自有屬性讀取等用 wsemi 既有函數,不自寫;未換者與理由(排程第 894 項) | 本檔 |
 | R-TREEKILL-PATH-01 | 結束子行程樹(`killTree`、`stopChild`)一律經 wsemi `execProcessKillPid`(`useSync: true`)(1.9.114 起以 `System32` 之絕對路徑呼叫 `taskkill.exe`),不經 PATH 以裸名尋找;PATH 前端有同名假檔時仍須結束根行程與 detached 孫行程(2026-12-14 立,2026-12-15 sd1221 改經 wsemi) | 本檔 |
-| R-EXTOOL-TIMEOUT-01 | 套件呼叫之每個外部程式皆有單次時限:`npm ls`(`W_NPM_LS_TIMEOUT`,非同步、樹狀結束)、netstat/netsh/tasklist(30 秒)、wsemi 之埠查詢與殺樹(帶 `timeout`)等;站點全集與逾時處置(2026-12-15 sd1221) | 本檔 |
+| R-EXTOOL-TIMEOUT-01 | 套件呼叫之每個外部程式皆有單次時限:`npm ls`(`W_NPM_LS_TIMEOUT`,非同步、樹狀結束)、netstat/netsh/行程清單查詢(30 秒)、wsemi 之埠查詢與殺樹(帶 `timeout`)等;站點全集與逾時處置(2026-12-15 sd1221) | 本檔 |
 | R-JSON-MSG-01 | 對外之錯誤不帶原生 `JSON.parse` 之訊息(含內容片段):讀 JSON 檔一律經 wsemi `fsReadJson`,解析失敗用固定詞彙,`ENOENT` 回 `null`、其餘帶錯誤碼(2026-12-15 sd1221) | 本檔 |
 | R-GENBIN-NET-01 | `toolg/genBinManifest.mjs` 取版本資訊與校驗檔之連線失敗以 wsemi `pmRetry` 重試至多 3 次(HTTP 錯誤不重試)、訊息帶 `cause.code`、解壓外部程式非同步且有時限(2026-12-15 sd1221) | 本檔 |
 | R-RERUN-01 | 重跑先刪上次之結果(參數檢測與工具取得通過後、npm 之前;刪不掉即中止),三個結果檔全部組好才依 `待更新套件.md` → `result.md` → `result.json` 原子寫出(2026-12-30 sd1820) | `rulebook_run.md` |
 | R-ENTRY-SYNC-01 | 路徑、`opt` 與環境變數於呼叫當下(第一個 `await` 之前)定案,其後各外部程式用該份環境變數(2026-12-30 sd1820) | `rulebook_run.md` |
-| R-OUT-QUEUE-01 | 同一行程內對同一 `fdOut`(以實體位置辨識)之掃描依序執行,不同者互不等候(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-OUT-QUEUE-01 | 同一行程內對同一 `fdOut`(以實體位置辨識)之掃描依序執行,不同者互不等候;輸入檢測於排隊之前即開始,排隊依呼叫次序(2026-12-30 sd1820;2027-01-02) | `rulebook_run.md` |
+| R-PKGJSON-SAME-01 | 來源之 `package.json` 不可為 `<fdOut>/test/package.json`(含各種別稱,無法判定者亦拒),於任何刪除與寫入前 reject(2027-01-02) | `rulebook_run.md` |
+| R-SHOT-ORDER-01 | `result.json` 之元件依套件名、版本排序,與語系無關(2027-01-02) | `rulebook_run.md` |
 | R-READONLY-01 | 寫入隔離資料夾前先移除同名檔,不用 `copyFile`,複本一律可寫,來源檔不動(2026-12-30 sd1820) | `rulebook_run.md` |
 | R-PKGJSON-NAME-01 | `fpIn` 之檔名於 Windows 不分大小寫,並認實際檔名(含 8.3 短名)(2026-12-30 sd1820) | `rulebook_run.md` |
 | R-SHOT-NAME-01 | 截圖檔名同一次掃描內不重複(不分大小寫判重,重複者加序號)(2026-12-30 sd1820) | `rulebook_run.md` |
 | R-SPAWN-FAIL-01 | 子行程啟動失敗之三種形態皆以拒絕收場;啟動後任何步驟失敗先結束子行程,句柄必關(2026-12-30 sd1820) | `rulebook_run.md` |
-| R-REPORT-CODE-01 | 外部值以行內程式碼呈現者經 wsemi `mdCode`(2026-12-30 sd1820) | `rulebook_run.md` |
+| R-REPORT-CODE-01 | 外部值以行內程式碼呈現者經 wsemi `mdCode`,多行者經 `mdCodeBlock`(2026-12-30 sd1820;2027-01-02) | `rulebook_run.md` |
 | R-EXTKEY-01 | 以外部來源之名稱當物件鍵:讀先判自有鍵,寫用 `setOwnKey` 或 `Map`;站點全集(2026-12-30 sd1820) | `rulebook_run.md` |
 | 改動範圍 → 瀏覽器／連網測試檔 | 改哪些檔時須跑哪些瀏覽器與連外測試,離線輪次之作法 | 本檔末 |
 
@@ -48,12 +52,12 @@
 | 檔 | 內容 | 條號或節 |
 |---|---|---|
 | `rulebook.md`(本檔) | 總說明、依條之〈索引〉、外部執行檔、改動範圍 → 測試檔(`R-BIN-ENSURE-01` 須留本檔:`test/unit-binsAcquire.test.mjs` 讀本檔比對其文字) | 〈索引〉、R-BIN-ENSURE-01、〈改動範圍 → 瀏覽器／連網測試檔〉 |
-| `rulebook_exsbom.md` | ex-sbom 之前置條件、失敗處置、相依循環、服務埠、瀏覽器經 w-playwright | §2 前置條件、R-EXSBOM-FAIL-01、R-EXSBOM-CYCLE-01、R-EXSBOM-PORT-01、R-PW-ONLY-01 |
-| `rulebook_scan.md` | 只掃 dependencies、隔離安裝之倉庫位址、結果解析失敗、追不出引入路徑 | R-SCAN-SCOPE-01、R-NPM-REGISTRY-01、R-SCAN-RESULT-01、R-UPDATELIST-01 |
+| `rulebook_exsbom.md` | ex-sbom 之前置條件、失敗處置、相依循環、服務埠、瀏覽器經 w-playwright | §2 前置條件、R-EXSBOM-FAIL-01、R-EXSBOM-CYCLE-01、R-EXSBOM-PORT-01、R-PW-ONLY-01、R-EXSBOM-CLOSE-01 |
+| `rulebook_scan.md` | 只掃 dependencies、隔離安裝之倉庫位址、結果解析失敗、追不出引入路徑、追路徑一次取回 | R-SCAN-SCOPE-01、R-NPM-REGISTRY-01、R-SCAN-RESULT-01、R-UPDATELIST-01、R-UPDATELIST-02 |
 | `rulebook_process.md` | npm install、syft／grype／osv-scanner 與各外部程式之時限、樹狀結束、產生器連線、非 Windows | R-NPM-TIMEOUT-01、R-SCAN-TIMEOUT-01、R-TREEKILL-PATH-01、R-EXTOOL-TIMEOUT-01、R-GENBIN-NET-01、R-NOTWIN-01 |
 | `rulebook_input.md` | 路徑是否位於資料夾內、一般物件、opt 讀取、必須之路徑參數、用 wsemi 既有函數 | R-PATHIN-01、R-PLAINOBJ-01、R-OPT-READER-01、R-PATH-PARAM-01、R-WSEMI-REUSE-01 |
 | `rulebook_report.md` | 報告用語、日期、假時鐘、JSON 訊息 | R-REPORT-TEXT-01、R-DATE-01、R-FAKECLOCK-01、R-JSON-MSG-01 |
-| `rulebook_run.md` | 一次掃描之起訖(上次結果之清除、寫出次序、呼叫當下定案、排隊)、輸出資料夾內之複本與檔名、子行程啟動失敗、行內程式碼、外部名稱當鍵 | R-RERUN-01、R-ENTRY-SYNC-01、R-OUT-QUEUE-01、R-READONLY-01、R-PKGJSON-NAME-01、R-SHOT-NAME-01、R-SPAWN-FAIL-01、R-REPORT-CODE-01、R-EXTKEY-01 |
+| `rulebook_run.md` | 一次掃描之起訖(上次結果之清除、寫出次序、呼叫當下定案、排隊)、輸出資料夾內之複本與檔名、子行程啟動失敗、行內程式碼、外部名稱當鍵 | R-RERUN-01、R-ENTRY-SYNC-01、R-OUT-QUEUE-01、R-PKGJSON-SAME-01、R-SHOT-ORDER-01、R-READONLY-01、R-PKGJSON-NAME-01、R-SHOT-NAME-01、R-SPAWN-FAIL-01、R-REPORT-CODE-01、R-EXTKEY-01 |
 
 ## R-BIN-ENSURE-01 外部執行檔之存放、下載、校驗與離線
 

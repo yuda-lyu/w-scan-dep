@@ -83,7 +83,7 @@ describe('computeUpdateList: single time limit of npm ls (real processes, fake n
         assert.strict.equal(r.killedByWall, false, r.err)
         assert.strict.equal(r.code, 0, r.err)
         assert.strict.deepStrictEqual(r.result.untraced.map((u) => u.name), ['dep-a', 'semver']) //untraced 依套件名排序
-        assert.strict.deepStrictEqual(r.result.logs.filter((m) => m.includes('逾時(超過')).map((m) => /^\[update-list\] npm ls (\S+) /.exec(m)[1]), ['semver', 'dep-a'], '依掃描結果之順序逐一查詢, 各自套用時限')
+        assert.strict.deepStrictEqual(r.result.logs.filter((m) => m.includes('逾時(超過')).map((m) => /^\[update-list\] npm ls (\S+) /.exec(m)[1]), ['--all', 'semver', 'dep-a'], '整棵樹之查詢逾時後, 依掃描結果之順序逐一查詢, 各自套用時限')
     })
 
     it('should trace the paths from a normal npm ls output, with the results in the order of the scan result', async function() {

@@ -44,6 +44,10 @@ describe('captureExSbom: ex-sbom.log 之讀取', function() {
         assert.strict.strictEqual(r.scannedPath, 'syft.spdx.json')
         assert.strict.deepStrictEqual(r.componentShots, [])
         assert.strict.ok(fs.existsSync(r.overviewShot))
+        //回傳欄位齊全(2027-01-02): 服務位址與埠一致, 無循環與爬取完整者各為空陣列
+        assert.strict.deepStrictEqual(Object.keys(r), ['baseUrl', 'port', 'scannedPath', 'overviewShot', 'componentShots', 'summary', 'removedRelationships', 'incomplete'])
+        assert.strict.ok(Number.isInteger(r.port) && [`http://127.0.0.1:${r.port}`, `http://[::1]:${r.port}`].includes(r.baseUrl), `${r.baseUrl} ${r.port}`)
+        assert.strict.deepStrictEqual([r.removedRelationships, r.incomplete], [[], []])
     })
 
     it('紀錄讀不到: 拋錯作廢本次截圖(不以「未見失敗」當成功), 工作子夾仍刪除', async function() {

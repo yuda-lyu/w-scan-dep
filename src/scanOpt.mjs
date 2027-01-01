@@ -18,6 +18,7 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import maskDiagCtrl from 'wsemi/src/maskDiagCtrl.mjs'
+import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 
 const TAG = 'w-scan-dep WScanDep'
@@ -124,15 +125,13 @@ export function mergePackageNotes(defaults, custom) {
 function warnOnce(id, msg, info, funLog) {
     if (warned.has(id)) return
     warned.add(id)
+    if (typeof funLog === 'function') {
+        // 呼叫後不等結果:同步拋錯與其回傳之 Promise 之拒絕一併攔下,不使行程結束(wsemi pm2resolve)
+        pm2resolve(funLog)(msg, info)
+        return
+    }
     try {
-        if (typeof funLog === 'function') {
-            const r = funLog(msg, info)
-            // 回傳 thenable(如 async 函數)時,其 rejection 一律忽略,否則成為 unhandledRejection 而使行程崩潰
-            if (r !== null && r !== undefined && typeof r.then === 'function') r.then(undefined, () => {})
-        }
-        else {
-            console.warn(msg)
-        }
+        console.warn(msg)
     }
     catch {
         // 出口拋錯一律忽略

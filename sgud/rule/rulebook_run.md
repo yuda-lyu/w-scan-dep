@@ -50,11 +50,24 @@
 
 ### 規則
 
-1. 以 wsemi `pmKeyMutex` 排隊,鍵為 `fdOut` 之實體位置(`fsRealPath`,尚未存在者取其既存上層之實體位置,再轉小寫):相對與絕對、大小寫不同、8.3 短名、經目錄連結指向同一處者為同一鍵.
-2. 前一次失敗不影響後一次;不同鍵互不等候,可同時進行.輸入檢測於排隊之前,無效輸入立即 reject、不等候.
+1. 以 wsemi `pmKeyMutex` 排隊,鍵為 `fdOut` 之實體位置(`fsRealPath`,尚未存在者取其既存上層之實體位置)經 wsemi `foldFileName` 折疊大小寫:相對與絕對、大小寫不同、8.3 短名、經目錄連結指向同一處者為同一鍵.不以整串 `toLowerCase` 折疊(詞尾之 `Σ` 轉為 `ς`,尚未建立之兩個寫法得不同之鍵).
+2. 前一次失敗不影響後一次;不同鍵互不等候,可同時進行.**輸入檢測(`checkInputs`:`package.json` 之解析、R-PKGJSON-SAME-01、快取根之位置)於呼叫當下即開始**,失敗者立即 reject、不等候.**排隊之先後依呼叫次序**:先入列,輪到時才取檢測之結果(不因檢測快慢而插隊);已拒絕者輪到時不做任何事.輪到時再檢測一次(排隊期間檔案可能已變),仍先於任何下載與刪除;取得工具後以實際路徑再查快取位置者照舊.
 3. 只及於同一執行緒.不同行程、不同 worker 執行緒對同一 `fdOut` 同時掃描者不支援(README〈已知限制〉).
 
-盤點:Grep `outMutex` 於 `src/` → `WScanDep.mjs` 宣告一處、使用一處.測試:`test/api-wsdRerun.test.mjs`〈calls on the same output folder run one after another〉、`test/api-wsdShots.test.mjs`「should let two scans on different output folders run at the same time」.
+盤點:Grep `outMutex` 於 `src/` → `WScanDep.mjs` 宣告一處、使用一處;Grep `checkInputs\(` 於 `src/` → 定義一處、呼叫二處(入口、`scanTo`).測試:`test/api-wsdRerun.test.mjs`〈calls on the same output folder run one after another〉(立即拒絕、次序依呼叫、輪到時再檢、詞尾 `Σ`)、`test/api-wsdShots.test.mjs`「should let two scans on different output folders run at the same time」.
+
+## R-PKGJSON-SAME-01 來源不可為隔離安裝之 `package.json`
+
+### 規則
+
+1. `fpIn` 解析所得之 `package.json` 與 `<fdOut>/test/package.json` 為同一檔(wsemi `fsIsSameFile`,`whenUnknown: true`:無法判定者亦拒)即於任何下載、刪除與寫入前 reject.大小寫、`..`、相對路徑、目錄連接點、硬連結、8.3 短名之別稱皆在內.理由:該資料夾之 `node_modules`、`package-lock.json`、`.npmrc` 會刪除改寫.
+2. `src/install.mjs` `copyPackageJson` 之「來源即目的處者不複製」仍在(深層匯入者直呼時不毀損來源),`WScanDep` 之路徑不再走到.
+
+盤點:Grep `fsIsSameFile\(` 於 `src/` → `WScanDep.mjs` `checkInputs` 一處.測試:`test/api-wsdRerun.test.mjs`〈the package.json of the isolated install is refused as fpIn〉.
+
+## R-SHOT-ORDER-01 `result.json` 之元件次序
+
+`exsbom.components` 依套件名(碼元次序)→ 版本(含三段版本號者在前、依該三段之數值,同號者如 `9.0.0` 與 `9.0.0-beta` 依碼元次序;不含者依碼元次序)排序,比較器為 `src/cmpComponent.mjs`,於 `src/WScanDep.mjs` 組 `result.json` 處一次完成;不用 `localeCompare`(隨語系而變).`result.md` 之截圖排序(`report.mjs`,`localeCompare`)與 `待更新套件.md` 之彙整次序不在本條.測試:`test/unit-cmpComponent.test.mjs`、`test/api-wsdShots.test.mjs`「should list the components by name and then by version…」.
 
 ## R-READONLY-01 寫入隔離資料夾前先移除同名檔,複本一律可寫
 
@@ -101,12 +114,13 @@
 
 測試:`test/unit-spawnFail.test.mjs`(替身;不耗盡真實資源).
 
-## R-REPORT-CODE-01 外部值以行內程式碼呈現者經 `mdCode`
+## R-REPORT-CODE-01 外部值以行內程式碼呈現者經 `mdCode`,多行者經 `mdCodeBlock`
 
-1. `result.md`、`待更新套件.md` 中以行內程式碼呈現外部值(路徑等)者,一律經 wsemi `mdCode`:圍欄取內容中未出現過之最短反引號長度,內容首尾為反引號者加一空白.內容不含反引號時,輸出與前後各一個反引號相同.
-2. 固定文字(如 `` `overrides` ``)不需.
+1. `result.md`、`待更新套件.md` 中以行內程式碼呈現外部值(路徑、錯誤原因等)者,一律經 wsemi `mdCode`:圍欄取內容中未出現過之最短反引號長度,內容首尾為反引號者加一空白,換行類字元換成空白.內容不含反引號與換行類字元時,輸出與前後各一個反引號相同.
+2. 外部之多行文字(ex-sbom log 摘錄)經 wsemi `mdCodeBlock`(圍欄比內容中最長之連續反引號多 1,至少 3):固定之三個反引號會被內容提早結束,其後之章節併入區塊.
+3. 固定文字(如 `` `overrides` ``)不需.
 
-站點全集(Grep `mdCode\(` 於 `src/`):`report.mjs` 掃描目標、`updatelist.mjs` 掃描目標,共 2 處;兩檔其餘之反引號皆為固定文字.ex-sbom log 摘錄為程式碼區塊(非行內),不在本條.測試:`test/unit-report.test.mjs`「含反引號之路徑…」「不含反引號之路徑…」.
+站點全集(Grep `mdCode(Block)?\(` 於 `src/`):`report.mjs` 掃描目標、截圖失敗原因首行、log 摘錄區塊,`updatelist.mjs` 掃描目標,共 4 處;兩檔其餘之反引號皆為固定文字.測試:`test/unit-report.test.mjs`〈ex-sbom failure text does not change the structure of result.md〉(以 markdown-it 解讀)、「含反引號之路徑…」「不含反引號之路徑…」.
 
 ## R-EXTKEY-01 以外部來源之名稱當物件鍵
 
